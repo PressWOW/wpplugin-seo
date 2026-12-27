@@ -1,0 +1,69 @@
+/**
+ * Cornerstone Content — admin list table styles.
+ *
+ * @package PressWOW\SEO
+ */
+
+/* ------------------------------------------------------------------
+ * Star indicator (CSS-only fallback before JS replaces it)
+ * ----------------------------------------------------------------*/
+tr.pwseo-is-cornerstone:not(.pwseo-star-ready) .row-title::after {
+	content: " \2605";
+	color: #d63638;
+}
+
+/* Star element injected by JS (with tooltip). */
+.pwseo-cornerstone-star {
+	color: #d63638;
+	font-size: 1.05em;
+	cursor: default;
+}
+
+/* ------------------------------------------------------------------
+ * Popup
+ * ----------------------------------------------------------------*/
+.pwseo-cornerstone-popup {
+	background: var(--wpds-color-background-surface-neutral);
+	border: 1px solid var(--wpds-color-stroke-surface-neutral);
+	box-shadow: 0 6px 20px rgb(0 0 0 / 16%);
+	padding: 14px 16px;
+	z-index: 10000;
+	min-width: 220px;
+	border-radius: var(--wpds-border-radius-lg);
+}
+
+.pwseo-cornerstone-popup__title {
+	font-weight: 600;
+	margin-bottom: 8px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--wpds-color-stroke-surface-neutral-weak);
+	font-size: 13px;
+	color: var(--wpds-color-foreground-content-neutral);
+}
+
+.pwseo-cornerstone-popup__list {
+	margin-bottom: 10px;
+}
+
+.pwseo-cornerstone-popup__item {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 4px 0;
+	cursor: pointer;
+	font-size: 13px;
+	color: var(--wpds-color-foreground-content-neutral);
+}
+
+.pwseo-cornerstone-popup__item input[type="checkbox"] {
+	margin: 0;
+	flex-shrink: 0;
+}
+
+.pwseo-cornerstone-popup__buttons {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding-top: 10px;
+	border-top: 1px solid var(--wpds-color-stroke-surface-neutral-weak);
+}

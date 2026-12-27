@@ -1,0 +1,8 @@
+{
+	"name": "Schema Types (Rich)",
+	"slug": "schema-post",
+	"version": "1.0.0",
+	"description": "Store rich schema metadata for posts.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\SchemaPost\\Feature"
+}

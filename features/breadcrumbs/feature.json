@@ -1,0 +1,8 @@
+{
+	"name": "Breadcrumbs",
+	"slug": "breadcrumbs",
+	"version": "1.0.0",
+	"description": "Add a breadcrumb block and BreadcrumbList structured data.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\Breadcrumbs\\Feature"
+}

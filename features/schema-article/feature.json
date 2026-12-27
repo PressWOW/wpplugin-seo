@@ -1,0 +1,8 @@
+{
+	"name": "Schema Types",
+	"slug": "schema-article",
+	"version": "1.0.0",
+	"description": "Assign structured data types to content.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\SchemaArticle\\Feature"
+}

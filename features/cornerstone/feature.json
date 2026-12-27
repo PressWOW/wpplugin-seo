@@ -1,0 +1,8 @@
+{
+	"name": "Cornerstone Content",
+	"slug": "cornerstone",
+	"version": "1.0.0",
+	"description": "Mark important posts as cornerstone content for internal linking strategies.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\Cornerstone\\Feature"
+}

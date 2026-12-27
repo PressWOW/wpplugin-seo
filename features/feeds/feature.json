@@ -1,0 +1,8 @@
+{
+	"name": "Feeds",
+	"slug": "feeds",
+	"version": "1.0.0",
+	"description": "Control which WordPress feeds remain publicly available.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\Feeds\\Feature"
+}

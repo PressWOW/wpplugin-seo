@@ -1,0 +1,67 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "presswow-seo/breadcrumb",
+	"title": "Breadcrumb",
+	"category": "theme",
+	"icon": "editor-ol",
+	"description": "Display a breadcrumb trail for the current page.",
+	"keywords": [ "breadcrumb", "navigation", "trail", "seo" ],
+	"textdomain": "presswow-seo",
+	"render": "file:./render.php",
+	"style": "file:./style.css",
+	"editorScript": "file:../../build/breadcrumb-block/index.js",
+	"usesContext": [ "postId", "postType", "queryId" ],
+	"attributes": {
+		"separatorOverride": {
+			"type": "string",
+			"default": "inherit"
+		},
+		"maxVisibleLevels": {
+			"type": "integer",
+			"default": 0
+		},
+		"includeCurrent": {
+			"type": "string",
+			"default": "inherit",
+			"enum": [ "inherit", "show", "hide" ]
+		},
+		"linkColor": {
+			"type": "string",
+			"default": ""
+		},
+		"separatorColor": {
+			"type": "string",
+			"default": ""
+		},
+		"currentColor": {
+			"type": "string",
+			"default": ""
+		}
+	},
+	"supports": {
+		"html": false,
+		"interactivity": {
+			"clientNavigation": true
+		},
+		"align": [ "wide", "full" ],
+		"spacing": {
+			"margin": true,
+			"padding": true
+		},
+		"dimensions": {
+			"width": true,
+			"minHeight": true
+		},
+		"typography": {
+			"fontSize": true,
+			"lineHeight": true,
+			"__experimentalFontFamily": true,
+			"__experimentalFontStyle": true,
+			"__experimentalFontWeight": true,
+			"__experimentalLetterSpacing": true,
+			"__experimentalTextDecoration": true,
+			"__experimentalTextTransform": true
+		}
+	}
+}

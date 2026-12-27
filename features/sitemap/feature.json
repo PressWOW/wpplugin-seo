@@ -1,0 +1,8 @@
+{
+	"name": "XML Sitemaps",
+	"slug": "sitemap",
+	"version": "1.0.0",
+	"description": "Manage XML sitemap output for search engines.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\Sitemap\\Feature"
+}

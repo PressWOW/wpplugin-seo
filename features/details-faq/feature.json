@@ -1,0 +1,8 @@
+{
+	"name": "Details FAQ",
+	"slug": "details-faq",
+	"version": "1.0.0",
+	"description": "Extract FAQ structured data from details blocks.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\DetailsFaq\\Feature"
+}

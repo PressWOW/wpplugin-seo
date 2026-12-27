@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="tests/bootstrap.php" colors="true">
+	<testsuites>
+		<testsuite name="PressWOW SEO Integration">
+			<directory>tests/phpunit</directory>
+		</testsuite>
+		<testsuite name="PressWOW SEO Unit">
+			<directory suffix="Test.php">qa/phpunittests/Unit</directory>
+		</testsuite>
+	</testsuites>
+	<coverage>
+		<include>
+			<file>presswow-seo.php</file>
+			<directory suffix=".php">src</directory>
+			<directory suffix=".php">features</directory>
+			<directory suffix=".php">blocks</directory>
+		</include>
+		<exclude>
+			<directory>vendor</directory>
+			<directory>tests</directory>
+			<directory>qa</directory>
+			<directory>bin</directory>
+		</exclude>
+	</coverage>
+	<php>
+		<env name="WP_PHPUNIT__TABLE_PREFIX" value="wptests_"/>
+	</php>
+</phpunit>

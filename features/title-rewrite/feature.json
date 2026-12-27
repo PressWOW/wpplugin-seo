@@ -1,0 +1,8 @@
+{
+	"name": "Page Titles",
+	"slug": "title-rewrite",
+	"version": "1.0.0",
+	"description": "Control page titles in browser tabs and search results.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\TitleRewrite\\Feature"
+}

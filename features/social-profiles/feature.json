@@ -1,0 +1,8 @@
+{
+	"name": "Social Profiles",
+	"slug": "social-profiles",
+	"version": "1.0.0",
+	"description": "Publish social profile links for structured data.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\SocialProfiles\\Feature"
+}

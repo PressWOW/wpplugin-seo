@@ -1,0 +1,8 @@
+{
+	"name": "LLMs.txt",
+	"slug": "llms-txt",
+	"version": "1.0.0",
+	"description": "Serve a dynamic llms.txt file for AI systems.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\LlmsTxt\\Feature"
+}

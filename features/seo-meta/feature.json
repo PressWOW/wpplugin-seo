@@ -1,0 +1,8 @@
+{
+	"name": "Search Visibility",
+	"slug": "seo-meta",
+	"version": "1.0.0",
+	"description": "Control search metadata and visibility for content.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\SeoMeta\\Feature"
+}

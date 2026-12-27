@@ -1,0 +1,8 @@
+{
+	"name": "Indexing & Site Verification",
+	"slug": "index-now",
+	"version": "1.0.0",
+	"description": "Notify search engines and serve verification files.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\IndexNow\\Feature"
+}

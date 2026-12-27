@@ -1,0 +1,8 @@
+{
+	"name": "Social Titles",
+	"slug": "social-title",
+	"version": "1.0.0",
+	"description": "Control titles used when content is shared on social platforms.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\SocialTitle\\Feature"
+}

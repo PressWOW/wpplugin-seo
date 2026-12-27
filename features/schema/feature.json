@@ -1,0 +1,8 @@
+{
+	"name": "Your Website & Business",
+	"slug": "schema",
+	"version": "1.0.0",
+	"description": "Describe the website, company, and business location for structured data.",
+	"author": "PressWOW",
+	"feature_class": "PressWOW\\SEO\\Features\\Schema\\Feature"
+}
