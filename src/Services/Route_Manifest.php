@@ -13,20 +13,16 @@ use PressWOW\SEO\Features\IndexNow\File_Verification;
 use PressWOW\SEO\Options\Settings_Repository;
 
 /**
- * Maintains a compact autoloaded manifest of active verification and IndexNow routes
- * so unconfigured sites avoid cold non-autoloaded option reads on every `init`.
+ * Maintains an autoloaded manifest of verification and IndexNow routes to avoid cold option reads on `init`.
+ *
+ * @phpstan-type Manifest array{v: int, google_filename: string, google_excluded_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string}
  */
 final class Route_Manifest {
 
 	public const OPTION_NAME = 'pwseo_route_manifest';
+	public const VERSION     = 2;
 
-	public const VERSION = 1;
-
-	/**
-	 * Option keys reflected in the manifest.
-	 *
-	 * @var array<int, string>
-	 */
+	/** @var array<int, string> */
 	private const SOURCE_OPTIONS = array(
 		'pwseo_google_verification_filename',
 		'pwseo_google_verification_content',
@@ -37,73 +33,78 @@ final class Route_Manifest {
 
 	private static bool $syncing = false;
 
-	/**
-	 * Register option-mutation listeners so direct option writes keep the manifest synced.
-	 *
-	 * @return void
-	 */
+	/** @var Manifest|null */
+	private static ?array $cached = null;
+
 	public static function register_hooks(): void {
-		add_action( 'added_option', array( self::class, 'handle_option_change' ), 10, 1 );
-		add_action( 'updated_option', array( self::class, 'handle_option_change' ), 10, 1 );
-		add_action( 'deleted_option', array( self::class, 'handle_option_change' ), 10, 1 );
+		foreach ( array( 'added_option', 'updated_option', 'deleted_option' ) as $hook ) {
+			add_action( $hook, array( self::class, 'handle_option_change' ), 10, 1 );
+		}
+		add_action( 'switch_blog', array( self::class, 'reset_cache' ), 10, 0 );
 	}
 
-	/**
-	 * Sync the manifest when one of the tracked source options changes.
-	 *
-	 * @param mixed $option Changed option name.
-	 * @return void
-	 */
 	public static function handle_option_change( mixed $option ): void {
 		if ( self::$syncing || ! is_string( $option ) ) {
 			return;
 		}
-
-		if ( ! in_array( $option, self::SOURCE_OPTIONS, true ) ) {
-			return;
+		if ( self::OPTION_NAME === $option ) {
+			self::$cached = null;
+		} elseif ( in_array( $option, self::SOURCE_OPTIONS, true ) ) {
+			self::sync();
 		}
-
-		self::sync();
 	}
 
-	/**
-	 * Return the active route manifest without cold DB queries when autoloaded.
-	 *
-	 * @return array{v: int, google_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string}
-	 */
-	public static function get(): array {
-		if (
-			function_exists( 'wp_load_alloptions' )
-			&& ( ! function_exists( 'has_filter' ) || ! has_filter( 'pre_option_' . self::OPTION_NAME ) )
-		) {
-			$alloptions = wp_load_alloptions();
-			if ( is_array( $alloptions ) && array_key_exists( self::OPTION_NAME, $alloptions ) ) {
-				$stored = Settings_Repository::shared()->array( self::OPTION_NAME );
-				if ( self::VERSION === ( $stored['v'] ?? 0 ) ) {
-					return self::normalize( $stored );
-				}
+	public static function reset_cache(): void {
+		self::$cached = null;
+	}
+
+	/** @param callable(): void $callback Option mutation callback. */
+	public static function without_auto_sync( callable $callback ): void {
+		$was_syncing   = self::$syncing;
+		self::$syncing = true;
+
+		try {
+			$callback();
+		} finally {
+			self::$syncing = $was_syncing;
+			self::$cached  = null;
+			if ( ! $was_syncing ) {
+				self::sync();
 			}
+		}
+	}
+
+	/** @return Manifest */
+	public static function get(): array {
+		if ( ! has_action( 'switch_blog', array( self::class, 'reset_cache' ) ) ) {
+			self::register_hooks();
+		}
+
+		$has_pre_filter = (bool) has_filter( 'pre_option_' . self::OPTION_NAME );
+		if ( null !== self::$cached && ! $has_pre_filter ) {
+			return self::$cached;
 		}
 
 		$stored = Settings_Repository::shared()->get( self::OPTION_NAME, null );
 		if ( is_array( $stored ) && self::VERSION === ( $stored['v'] ?? 0 ) ) {
-			return self::normalize( $stored );
+			$manifest = self::normalize( $stored );
+			if ( ! $has_pre_filter ) {
+				self::$cached = $manifest;
+			}
+			return $manifest;
 		}
 
 		$manifest = self::compute();
-
-		if ( function_exists( 'is_admin' ) && is_admin() ) {
+		if ( is_admin() ) {
 			self::persist( $manifest );
+		} elseif ( ! $has_pre_filter ) {
+			self::$cached = $manifest;
 		}
 
 		return $manifest;
 	}
 
-	/**
-	 * Recompute and persist the route manifest from current settings.
-	 *
-	 * @return array{v: int, google_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string}
-	 */
+	/** @return Manifest */
 	public static function sync(): array {
 		$manifest = self::compute();
 		self::persist( $manifest );
@@ -111,71 +112,50 @@ final class Route_Manifest {
 		return $manifest;
 	}
 
-	/**
-	 * Compute the manifest from the tracked source options without generating missing keys.
-	 *
-	 * @return array{v: int, google_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string}
-	 */
+	/** @return Manifest */
 	private static function compute(): array {
 		$settings = Settings_Repository::shared();
 		$settings->prime( self::SOURCE_OPTIONS );
 
-		$verification    = new File_Verification();
-		$google_filename = $settings->string( 'pwseo_google_verification_filename' );
-		$google_content  = $settings->string( 'pwseo_google_verification_content' );
-		if ( '' !== $google_filename && '' === $verification->validate_google( $google_filename, $google_content ) ) {
-			$valid_google_filename = $google_filename;
-		} else {
-			$valid_google_filename = '';
-		}
-
-		$bing_content = $settings->string( 'pwseo_bing_verification_content' );
-		$bing_active  = '' !== $bing_content && '' === $verification->validate_bing( $bing_content );
-
+		$google_filename  = $settings->string( 'pwseo_google_verification_filename' );
+		$google_content   = $settings->string( 'pwseo_google_verification_content' );
+		$valid_google     = ( '' !== $google_filename && '' === File_Verification::validate_google( $google_filename, $google_content ) ) ? $google_filename : '';
+		$bing_content     = $settings->string( 'pwseo_bing_verification_content' );
 		$indexnow_enabled = $settings->bool( 'pwseo_indexnow_enabled' );
-		$indexnow_key     = $indexnow_enabled ? $settings->string( 'pwseo_indexnow_api_key' ) : '';
 
 		return array(
-			'v'                => self::VERSION,
-			'google_filename'  => $valid_google_filename,
-			'bing_active'      => $bing_active,
-			'indexnow_enabled' => $indexnow_enabled,
-			'indexnow_key'     => $indexnow_key,
+			'v'                        => self::VERSION,
+			'google_filename'          => $valid_google,
+			'google_excluded_filename' => $google_filename,
+			'bing_active'              => '' !== $bing_content && '' === File_Verification::validate_bing( $bing_content ),
+			'indexnow_enabled'         => $indexnow_enabled,
+			'indexnow_key'             => $indexnow_enabled ? $settings->string( 'pwseo_indexnow_api_key' ) : '',
 		);
 	}
 
-	/**
-	 * Persist the manifest with autoload enabled.
-	 *
-	 * @param array{v: int, google_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string} $manifest Manifest data.
-	 * @return void
-	 */
+	/** @param Manifest $manifest */
 	private static function persist( array $manifest ): void {
-		if ( ! function_exists( 'update_option' ) ) {
-			return;
-		}
-
 		self::$syncing = true;
 		try {
 			Settings_Repository::shared()->update( self::OPTION_NAME, $manifest, null, true );
+			self::$cached = $manifest;
 		} finally {
 			self::$syncing = false;
 		}
 	}
 
 	/**
-	 * Normalize a raw stored manifest payload.
-	 *
 	 * @param array<mixed> $raw Stored value.
-	 * @return array{v: int, google_filename: string, bing_active: bool, indexnow_enabled: bool, indexnow_key: string}
+	 * @return Manifest
 	 */
 	private static function normalize( array $raw ): array {
 		return array(
-			'v'                => self::VERSION,
-			'google_filename'  => is_string( $raw['google_filename'] ?? null ) ? $raw['google_filename'] : '',
-			'bing_active'      => ! empty( $raw['bing_active'] ),
-			'indexnow_enabled' => ! empty( $raw['indexnow_enabled'] ),
-			'indexnow_key'     => is_string( $raw['indexnow_key'] ?? null ) ? $raw['indexnow_key'] : '',
+			'v'                        => self::VERSION,
+			'google_filename'          => is_string( $raw['google_filename'] ?? null ) ? $raw['google_filename'] : '',
+			'google_excluded_filename' => is_string( $raw['google_excluded_filename'] ?? null ) ? $raw['google_excluded_filename'] : '',
+			'bing_active'              => ! empty( $raw['bing_active'] ),
+			'indexnow_enabled'         => ! empty( $raw['indexnow_enabled'] ),
+			'indexnow_key'             => is_string( $raw['indexnow_key'] ?? null ) ? $raw['indexnow_key'] : '',
 		);
 	}
 }

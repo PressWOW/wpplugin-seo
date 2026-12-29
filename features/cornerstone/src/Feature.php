@@ -14,85 +14,48 @@ namespace PressWOW\SEO\Features\Cornerstone;
 
 use PressWOW\SEO\Contracts\Admin_Feature_Interface;
 use PressWOW\SEO\Contracts\Feature_Interface;
-use PressWOW\SEO\Contracts\Settings_Feature_Interface;
 use PressWOW\SEO\Contracts\Language_Provider_Interface;
+use PressWOW\SEO\Contracts\Settings_Feature_Interface;
 use PressWOW\SEO\Features\Cornerstone\Taxonomies\Cornerstone_Taxonomy;
+use PressWOW\SEO\Options\Settings_Repository;
 
 /**
  * Cornerstone Content feature.
  */
 class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Feature_Interface {
 
-	private Language_Provider_Interface $language_provider;
-
-	public function __construct(
-		?Language_Provider_Interface $language_provider = null,
-	) {
-		$this->language_provider = $language_provider ?? new \PressWOW\SEO\Language\Null_Provider();
-	}
-
-	/**
-	 * Taxonomy slug.
-	 */
 	public const TAXONOMY = 'pwseo_cornerstone';
 
-	/**
-	 * Option key for the enabled state.
-	 */
 	private const OPTION_ENABLED = 'pwseo_cornerstone_enabled';
 
-	/**
-	 * Default cornerstone category names created on first enable.
-	 *
-	 * @var array<int, string>
-	 */
-	private const DEFAULT_TERMS = array(
-		'Products',
-		'About Us',
-		'Articles',
-	);
+	/** @var array<int, string> */
+	private const DEFAULT_TERMS = array( 'Products', 'About Us', 'Articles' );
 
-	/**
-	 * {@inheritDoc}
-	 */
+	public function __construct( ?Language_Provider_Interface $language_provider = null ) {
+		unset( $language_provider );
+	}
+
 	public function get_name(): string {
 		return __( 'Cornerstone Content', 'presswow-seo' );
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
 	public function get_description(): string {
 		return __( 'Mark important posts as cornerstone content and categorise them for internal linking strategies.', 'presswow-seo' );
 	}
 
-	/**
-	 * Whether the feature is enabled.
-	 *
-	 * @return bool
-	 */
 	public function is_enabled(): bool {
-		return '1' === \PressWOW\SEO\Options\Settings_Repository::shared()->string( self::OPTION_ENABLED );
+		return Settings_Repository::shared()->bool( self::OPTION_ENABLED );
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
 	public function register_hooks(): void {
 		if ( ! $this->is_enabled() ) {
 			return;
 		}
 
 		( new Cornerstone_Taxonomy() )->register_hooks();
-		add_filter( 'pll_get_taxonomies', array( $this, 'add_taxonomy_to_polylang' ), 10, 2 );
 		add_filter( 'pwmlang_post_taxonomy_assignments', array( $this, 'register_multilanguage_taxonomy_assignment' ), 10, 2 );
 	}
 
-	/**
-	 * Register admin-only hooks.
-	 *
-	 * @return void
-	 */
 	public function register_admin_hooks(): void {
 		if ( ! $this->is_enabled() ) {
 			return;
@@ -125,18 +88,9 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		return $classes;
 	}
 
-	/**
-	 * Attach row action filters for every public post type.
-	 *
-	 * @return void
-	 */
 	public function attach_row_actions(): void {
-		$post_types = get_post_types( array( 'public' => true ), 'names' );
-
-		foreach ( $post_types as $post_type ) {
-			$filter = 'page' === $post_type ? 'page_row_actions' : 'post_row_actions';
-			add_filter( $filter, array( $this, 'add_cornerstone_action' ), 20, 2 );
-		}
+		add_filter( 'post_row_actions', array( $this, 'add_cornerstone_action' ), 20, 2 );
+		add_filter( 'page_row_actions', array( $this, 'add_cornerstone_action' ), 20, 2 );
 	}
 
 	/**
@@ -148,7 +102,6 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 	 */
 	public function add_cornerstone_action( mixed $actions, mixed $post ): array {
 		$actions = is_array( $actions ) ? $actions : array();
-
 		if ( ! $post instanceof \WP_Post || ! current_user_can( 'edit_post', $post->ID ) ) {
 			return $actions;
 		}
@@ -168,12 +121,6 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		return $actions;
 	}
 
-	/**
-	 * Enqueue admin assets on list table screens.
-	 *
-	 * @param mixed $hook_suffix Current admin page hook suffix.
-	 * @return void
-	 */
 	public function enqueue_admin_assets( mixed $hook_suffix ): void {
 		if ( 'edit.php' !== $hook_suffix ) {
 			return;
@@ -231,11 +178,6 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		);
 	}
 
-	/**
-	 * Handle the AJAX request to save cornerstone terms.
-	 *
-	 * @return void
-	 */
 	public function ajax_save_cornerstone(): void {
 		check_ajax_referer( 'pwseo_cornerstone', 'nonce' );
 
@@ -254,18 +196,14 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		}
 
 		$post_type = get_post_type( $post_id );
-
 		if ( ! $post_type || ! is_post_type_viewable( $post_type ) ) {
 			wp_send_json_error( __( 'Invalid post type.', 'presswow-seo' ), 400 );
 		}
 
 		$result = wp_set_object_terms( $post_id, $term_ids, self::TAXONOMY );
-
 		if ( is_wp_error( $result ) ) {
 			wp_send_json_error( $result->get_error_message(), 500 );
 		}
-
-		$this->language_provider->sync_post_taxonomy_assignments( $post_id, self::TAXONOMY, $term_ids );
 
 		$updated_terms = get_the_terms( $post_id, self::TAXONOMY );
 		$response      = array(
@@ -282,23 +220,6 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		}
 
 		wp_send_json_success( $response );
-	}
-
-	/**
-	 * Register the cornerstone taxonomy with Polylang so that terms
-	 * receive language assignments and can be translated.
-	 *
-	 * @param mixed $taxonomies  Polylang-managed taxonomies.
-	 * @param mixed $is_settings Whether the call is for the settings page.
-	 * @return array<string, string>
-	 */
-	public function add_taxonomy_to_polylang( mixed $taxonomies, mixed $is_settings ): array {
-		unset( $is_settings );
-
-		$taxonomies                   = is_array( $taxonomies ) ? $taxonomies : array();
-		$taxonomies[ self::TAXONOMY ] = self::TAXONOMY;
-
-		return $taxonomies;
 	}
 
 	/**
@@ -321,20 +242,12 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		return $registrations;
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
 	public function render_settings(): void {
 		$enabled = $this->is_enabled();
 		?>
 		<fieldset>
 			<label>
-				<input
-					type="checkbox"
-					name="pwseo_cornerstone_enabled"
-					value="1"
-		<?php checked( $enabled ); ?>
-				/>
+				<input type="checkbox" name="pwseo_cornerstone_enabled" value="1" <?php checked( $enabled ); ?> />
 		<?php esc_html_e( 'Enable cornerstone content feature', 'presswow-seo' ); ?>
 			</label>
 			<p class="description">
@@ -343,10 +256,7 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		</fieldset>
 		<?php if ( $enabled ) : ?>
 			<p style="margin-top: 12px;">
-				<a
-					href="<?php echo esc_url( admin_url( 'edit-tags.php?taxonomy=' . self::TAXONOMY ) ); ?>"
-					class="button button-secondary"
-				>
+				<a href="<?php echo esc_url( admin_url( 'edit-tags.php?taxonomy=' . self::TAXONOMY ) ); ?>" class="button button-secondary">
 			<?php esc_html_e( 'Manage Cornerstone Categories', 'presswow-seo' ); ?>
 				</a>
 			</p>
@@ -354,25 +264,17 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		<?php
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
 	public function save_settings( array $post_data ): void {
 		$was_enabled = $this->is_enabled();
 		$enabled     = isset( $post_data['pwseo_cornerstone_enabled'] ) ? '1' : '';
 
-		\PressWOW\SEO\Options\Settings_Repository::shared()->update( self::OPTION_ENABLED, $enabled );
+		Settings_Repository::shared()->update( self::OPTION_ENABLED, $enabled );
 
 		if ( '1' === $enabled && ! $was_enabled ) {
 			$this->create_default_terms();
 		}
 	}
 
-	/**
-	 * Create the default cornerstone category terms.
-	 *
-	 * @return void
-	 */
 	private function create_default_terms(): void {
 		if ( ! taxonomy_exists( self::TAXONOMY ) ) {
 			( new Cornerstone_Taxonomy() )->register();

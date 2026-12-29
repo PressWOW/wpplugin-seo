@@ -15,213 +15,146 @@ use PressWOW\SEO\Schema\Schema_Ids;
 use PressWOW\SEO\Schema\Site_Entity;
 
 /**
- * Emits the Person node(s) referenced by other nodes in the graph: the post
- * author on singular views, the profile subject on author archives, and the
- * site Person when the site represents a person.
- *
- * Person fields are read from the curated `pwseo_person_*` user meta written by
- * the Person profile editor, falling back to WordPress core user data.
+ * Emits Person nodes for post authors, queried author archives, and the site Person.
  */
 final class Person_Provider implements Graph_Node_Provider {
 
-	/**
-	 * Provide the Person nodes this request requires.
-	 *
-	 * @param Schema_Context $context Current request context.
-	 * @return array<int, array<string, mixed>>
-	 */
+	/** @var array<string, string> */
+	private const SCALAR_META_MAP = array(
+		'pwseo_person_given_name'     => 'givenName',
+		'pwseo_person_family_name'    => 'familyName',
+		'pwseo_person_alternate_name' => 'alternateName',
+		'pwseo_person_job_title'      => 'jobTitle',
+		'pwseo_person_short_bio'      => 'disambiguatingDescription',
+		'pwseo_person_knows_language' => 'knowsLanguage',
+	);
+
+	/** @var array<string, array{0: string, 1: string}> */
+	private const TYPED_ENTITY_META_MAP = array(
+		'pwseo_person_nationality'   => array( 'nationality', 'Country' ),
+		'pwseo_person_home_location' => array( 'homeLocation', 'Place' ),
+		'pwseo_person_affiliation'   => array( 'affiliation', 'Organization' ),
+		'pwseo_person_alumni_of'     => array( 'alumniOf', 'Organization' ),
+	);
+
+	/** @return array<int, array<string, mixed>> */
 	public function provide_nodes( Schema_Context $context ): array {
 		if ( $context->is_404() ) {
 			return array();
 		}
 
-		$nodes = array();
+		$home_url = $context->get_home_url();
+		$snapshot = $context->get_singular_snapshot();
+		$built    = array();
+		$nodes    = array();
 
-		// Author of a singular post (so Article/rich author refs resolve).
+		$add_person = function ( int $user_id, ?string $id_override = null ) use ( &$built, &$nodes, $home_url, $snapshot ): void {
+			if ( $user_id <= 0 ) {
+				return;
+			}
+
+			if ( ! isset( $built[ $user_id ] ) ) {
+				$author_url        = null !== $snapshot && (int) $snapshot->get_post()->post_author === $user_id
+				? $snapshot->get_author_posts_url()
+				: null;
+				$built[ $user_id ] = $this->build_person( $user_id, $home_url, $author_url );
+			}
+
+			$node = $built[ $user_id ];
+			if ( array() === $node ) {
+				return;
+			}
+
+			if ( null !== $id_override ) {
+				$node['@id'] = $id_override;
+			}
+
+			$nodes[] = $node;
+		};
+
 		if ( $context->is_singular() && null !== $context->get_post() ) {
-			$author_id = (int) $context->get_post()->post_author;
-			if ( $author_id > 0 ) {
-				$node = $this->build_person( $author_id );
-				if ( array() !== $node ) {
-					$nodes[] = $node;
-				}
-			}
+			$add_person( (int) $context->get_post()->post_author );
 		}
-
-		// Queried author (referenced by ProfilePage.mainEntity).
 		if ( $context->is_author() && null !== $context->get_author() ) {
-			$node = $this->build_person( $context->get_author()->ID );
-			if ( array() !== $node ) {
-				$nodes[] = $node;
-			}
+			$add_person( $context->get_author()->ID );
 		}
-
-		// Site Person, on every page, when the site represents a person.
 		if ( Site_Entity::is_person() ) {
-			$user_id = Site_Entity::person_user_id();
-			if ( $user_id > 0 ) {
-				$node = $this->build_person( $user_id, Schema_Ids::site_person( $context->get_home_url() ) );
-				if ( array() !== $node ) {
-					$nodes[] = $node;
-				}
-			}
+			$add_person( Site_Entity::person_user_id(), Schema_Ids::site_person( $home_url ) );
 		}
 
 		return $nodes;
 	}
 
-	/**
-	 * Build a Person node from a WordPress user.
-	 *
-	 * @param int         $user_id     User id.
-	 * @param string|null $id_override Override the default author-anchored `@id`.
-	 * @return array<string, mixed> Empty array when the user does not exist.
-	 */
-	private function build_person( int $user_id, ?string $id_override = null ): array {
+	/** @return array<string, mixed> */
+	private function build_person( int $user_id, string $home_url, ?string $author_url = null ): array {
 		$user = get_userdata( $user_id );
 		if ( false === $user ) {
 			return array();
 		}
 
-		$author_url = get_author_posts_url( $user_id );
-
-		$node = array(
+		$author_url ??= get_author_posts_url( $user_id );
+		$node         = array(
 			'@type' => 'Person',
-			'@id'   => $id_override ?? Schema_Ids::person_author( $author_url ),
+			'@id'   => Schema_Ids::person_author( $author_url ),
 			'name'  => (string) $user->display_name,
 			'url'   => $author_url,
 		);
 
-		// Image (custom meta, else avatar).
-		$image = $this->resolve_image( $user_id );
-		if ( array() !== $image ) {
-			$node['image'] = $image;
+		$image_url = $this->meta( $user_id, 'pwseo_person_image' );
+		$image_url = '' !== $image_url ? $image_url : (string) get_avatar_url( $user_id, array( 'size' => 192 ) );
+		if ( '' !== $image_url ) {
+			$node['image'] = array(
+				'@type'      => 'ImageObject',
+				'url'        => $image_url,
+				'contentUrl' => $image_url,
+			);
 		}
 
-		// Bio (core description).
 		$bio = (string) get_the_author_meta( 'description', $user_id );
 		if ( '' !== $bio ) {
 			$node['description'] = $bio;
 		}
 
-		// Curated comprehensive meta fields.
-		$given = $this->meta( $user_id, 'pwseo_person_given_name' );
-		if ( '' !== $given ) {
-			$node['givenName'] = $given;
-		}
-
-		$family = $this->meta( $user_id, 'pwseo_person_family_name' );
-		if ( '' !== $family ) {
-			$node['familyName'] = $family;
-		}
-
-		$alternate = $this->meta( $user_id, 'pwseo_person_alternate_name' );
-		if ( '' !== $alternate ) {
-			$node['alternateName'] = $alternate;
-		}
-
-		$job_title = $this->meta( $user_id, 'pwseo_person_job_title' );
-		if ( '' !== $job_title ) {
-			$node['jobTitle'] = $job_title;
-		}
-
-		$short_bio = $this->meta( $user_id, 'pwseo_person_short_bio' );
-		if ( '' !== $short_bio ) {
-			$node['disambiguatingDescription'] = $short_bio;
+		foreach ( self::SCALAR_META_MAP as $meta_key => $schema_prop ) {
+			$value = $this->meta( $user_id, $meta_key );
+			if ( '' !== $value ) {
+				$node[ $schema_prop ] = $value;
+			}
 		}
 
 		$knows_about = $this->meta( $user_id, 'pwseo_person_knows_about' );
 		if ( '' !== $knows_about ) {
-			$values = array_filter( array_map( 'trim', explode( ',', $knows_about ) ) );
+			$values = array_values( array_filter( array_map( 'trim', explode( ',', $knows_about ) ) ) );
 			if ( array() !== $values ) {
-				$node['knowsAbout'] = array_values( $values );
+				$node['knowsAbout'] = $values;
 			}
 		}
 
-		$knows_language = $this->meta( $user_id, 'pwseo_person_knows_language' );
-		if ( '' !== $knows_language ) {
-			$node['knowsLanguage'] = $knows_language;
+		foreach ( self::TYPED_ENTITY_META_MAP as $meta_key => $spec ) {
+			$value = $this->meta( $user_id, $meta_key );
+			if ( '' !== $value ) {
+				$node[ $spec[0] ] = array(
+					'@type' => $spec[1],
+					'name'  => $value,
+				);
+			}
 		}
 
-		$nationality = $this->meta( $user_id, 'pwseo_person_nationality' );
-		if ( '' !== $nationality ) {
-			$node['nationality'] = array(
-				'@type' => 'Country',
-				'name'  => $nationality,
-			);
-		}
-
-		$home_location = $this->meta( $user_id, 'pwseo_person_home_location' );
-		if ( '' !== $home_location ) {
-			$node['homeLocation'] = array(
-				'@type' => 'Place',
-				'name'  => $home_location,
-			);
-		}
-
-		$affiliation = $this->meta( $user_id, 'pwseo_person_affiliation' );
-		if ( '' !== $affiliation ) {
-			$node['affiliation'] = array(
-				'@type' => 'Organization',
-				'name'  => $affiliation,
-			);
-		}
-
-		$alumni_of = $this->meta( $user_id, 'pwseo_person_alumni_of' );
-		if ( '' !== $alumni_of ) {
-			$node['alumniOf'] = array(
-				'@type' => 'Organization',
-				'name'  => $alumni_of,
-			);
-		}
-
-		// sameAs: core user_url plus curated profile URLs (newline-separated).
 		$same_as = $this->resolve_same_as( $user_id );
 		if ( array() !== $same_as ) {
 			$node['sameAs'] = $same_as;
 		}
 
-		// worksFor: link to the site organization when the site is an organization.
 		if ( ! Site_Entity::is_person() ) {
-			$node['worksFor'] = Site_Entity::ref( home_url( '/' ) );
+			$node['worksFor'] = Site_Entity::ref( $home_url );
 		}
 
 		return $node;
 	}
 
-	/**
-	 * Resolve the Person image (custom meta URL or Gravatar avatar).
-	 *
-	 * @param int $user_id User id.
-	 * @return array<string, mixed> ImageObject array, or empty when none.
-	 */
-	private function resolve_image( int $user_id ): array {
-		$custom = $this->meta( $user_id, 'pwseo_person_image' );
-		$url    = '' !== $custom ? $custom : (string) get_avatar_url( $user_id, array( 'size' => 192 ) );
-
-		if ( '' === $url ) {
-			return array();
-		}
-
-		return array(
-			'@type'      => 'ImageObject',
-			'url'        => $url,
-			'contentUrl' => $url,
-		);
-	}
-
-	/**
-	 * Resolve the sameAs profile URL list.
-	 *
-	 * Combines the core user website with the curated newline-separated
-	 * `pwseo_person_same_as` meta. Each URL is escaped and de-duplicated.
-	 *
-	 * @param int $user_id User id.
-	 * @return array<int, string>
-	 */
+	/** @return array<int, string> */
 	private function resolve_same_as( int $user_id ): array {
-		$urls = array();
-
+		$urls    = array();
 		$website = (string) get_the_author_meta( 'user_url', $user_id );
 		if ( '' !== $website ) {
 			$urls[] = $website;
@@ -229,10 +162,13 @@ final class Person_Provider implements Graph_Node_Provider {
 
 		$raw = (string) get_user_meta( $user_id, 'pwseo_person_same_as', true );
 		if ( '' !== $raw ) {
-			foreach ( preg_split( '/\r\n|\r|\n/', $raw ) as $line ) {
-				$line = trim( (string) $line );
-				if ( '' !== $line ) {
-					$urls[] = $line;
+			$lines = preg_split( '/\r\n|\r|\n/', $raw );
+			if ( is_array( $lines ) ) {
+				foreach ( $lines as $line ) {
+					$line = trim( $line );
+					if ( '' !== $line ) {
+						$urls[] = $line;
+					}
 				}
 			}
 		}
@@ -248,13 +184,6 @@ final class Person_Provider implements Graph_Node_Provider {
 		return $clean;
 	}
 
-	/**
-	 * Read a single-line trimmed user meta value.
-	 *
-	 * @param int    $user_id User id.
-	 * @param string $key     Meta key.
-	 * @return string
-	 */
 	private function meta( int $user_id, string $key ): string {
 		return trim( (string) get_user_meta( $user_id, $key, true ) );
 	}

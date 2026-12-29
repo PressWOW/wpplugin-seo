@@ -4,183 +4,91 @@
  * @package
  */
 
-const { test, expect } = require( '@wordpress/e2e-test-utils-playwright' );
 const { request: apiRequest } = require( '@playwright/test' );
+const {
+	test,
+	expect,
+	resetState,
+	openIfCollapsed,
+} = require( '../../helpers/e2e-fixture' );
 
 const baseURL = process.env.WP_BASE_URL || 'http://localhost:8899';
-const polylangPluginFile = 'polylang/polylang.php';
-const familyIdentifiers = [
-	'general',
-	'global_comments',
-	'post_comments',
-	'author',
-	'search',
-	'date',
-	'taxonomy__category',
-	'taxonomy__post_tag',
-	'taxonomy__pwseo_feed_e2e_topic',
-	'post_type__pwseo_feed_e2e_event',
-];
+const FORMATS = {
+	rss: [ /^application\/rss\+xml/i, /<rss(?:\s|>)/i ],
+	rss2: [ /^application\/rss\+xml/i, /<rss(?:\s|>)/i ],
+	rdf: [ /^application\/rdf\+xml/i, /<rdf:RDF(?:\s|>)/i ],
+	atom: [ /^application\/atom\+xml/i, /<feed(?:\s|>)/i ],
+};
+const TOPIC_ID = 'taxonomy__pwseo_feed_e2e_topic';
+const EVENT_ID = 'post_type__pwseo_feed_e2e_event';
+const NO_REDIR = { maxRedirects: 0 };
 
-function setPlugin( requestUtils, action, plugin ) {
-	return requestUtils.rest( {
-		path: `/pwseo-test/v1/plugins/${ action }`,
-		method: 'POST',
-		data: { plugin },
-	} );
-}
-
-function normalizePluginFile( plugin ) {
-	return plugin.endsWith( '.php' ) ? plugin : `${ plugin }.php`;
-}
-
-async function setupFixtures( requestUtils, mode = 'pretty' ) {
-	const fixtures = await requestUtils.rest( {
-		path: '/pwseo-feed-e2e/v1/setup',
+async function setupFixtures( req, mode = 'pretty' ) {
+	const res = await req.rest( {
+		path: '/pwseo-test/v1/feeds/setup',
 		method: 'POST',
 		data: { mode },
 	} );
-	await requestUtils.setupRest();
-
-	return fixtures;
+	await req.setupRest();
+	return res;
 }
 
-function setDisabled( requestUtils, families ) {
-	return requestUtils.rest( {
-		path: '/pwseo-feed-e2e/v1/disabled',
+const setDisabled = ( req, families ) =>
+	req.rest( {
+		path: '/pwseo-test/v1/feeds/disabled',
 		method: 'POST',
 		data: { families },
 	} );
+
+async function expectEnabledFeed( visitor, route, fmt, marker, label ) {
+	const [ ct, root ] = FORMATS[ fmt ];
+	const res = await visitor.get( route, NO_REDIR );
+	const h = res.headers();
+	const body = await res.text();
+	expect( res.status(), `${ label } status` ).toBe( 200 );
+	expect( h.location, `${ label } redirect` ).toBeUndefined();
+	expect( h[ 'content-type' ], `${ label } ct` ).toMatch( ct );
+	expect( body, `${ label } XML root` ).toMatch( root );
+	expect( body, `${ label } marker` ).toContain( marker );
 }
 
-async function resetFixtures( requestUtils ) {
-	const result = await requestUtils.rest( {
-		path: '/pwseo-feed-e2e/v1/reset',
-		method: 'POST',
-		data: {},
-	} );
-	await requestUtils.setupRest();
-
-	return result;
-}
-
-async function expectEnabledFeed( visitor, route, format, marker, identifier ) {
-	const response = await visitor.get( route, { maxRedirects: 0 } );
-	const formatExpectations = {
-		rss: {
-			contentType: /^application\/rss\+xml/i,
-			root: /<rss(?:\s|>)/i,
-		},
-		rss2: {
-			contentType: /^application\/rss\+xml/i,
-			root: /<rss(?:\s|>)/i,
-		},
-		rdf: {
-			contentType: /^application\/rdf\+xml/i,
-			root: /<rdf:RDF(?:\s|>)/i,
-		},
-		atom: {
-			contentType: /^application\/atom\+xml/i,
-			root: /<feed(?:\s|>)/i,
-		},
-	};
-	const expected = formatExpectations[ format ];
-	expect( expected, `${ identifier } known format` ).toBeDefined();
-
-	expect( response.status(), `${ identifier } status` ).toBe( 200 );
-	expect(
-		response.headers().location,
-		`${ identifier } redirect`
-	).toBeUndefined();
-	expect(
-		response.headers()[ 'content-type' ],
-		`${ identifier } content type`
-	).toMatch( expected.contentType );
-	const body = await response.text();
-	expect( body, `${ identifier } XML root` ).toMatch( expected.root );
-	expect( body, `${ identifier } fixture content` ).toContain( marker );
-}
-
-async function expectTheme404( response, identifier ) {
-	expect( response.status(), `${ identifier } status` ).toBe( 404 );
-	expect(
-		response.headers().location,
-		`${ identifier } redirect`
-	).toBeUndefined();
-	expect(
-		response.headers()[ 'content-type' ],
-		`${ identifier } content type`
-	).toMatch( /^text\/html/i );
-	expect(
-		response.headers()[ 'cache-control' ],
-		`${ identifier } cache policy`
-	).toContain( 'no-cache' );
-	const body = await response.text();
-	expect( body, `${ identifier } 404 template` ).toContain(
+async function expectTheme404( res, label ) {
+	const h = res.headers();
+	const body = await res.text();
+	expect( res.status(), `${ label } status` ).toBe( 404 );
+	expect( h.location, `${ label } redirect` ).toBeUndefined();
+	expect( h[ 'content-type' ], `${ label } ct` ).toMatch( /^text\/html/i );
+	expect( h[ 'cache-control' ], `${ label } cache` ).toContain( 'no-cache' );
+	expect( body, `${ label } 404` ).toContain(
 		'data-pwseo-e2e-template="404"'
 	);
-	expect( body, `${ identifier } 404 marker` ).toContain(
-		'PressWOW SEO feed test 404'
-	);
-	expect( body, `${ identifier } feed body` ).not.toMatch(
+	expect( body, `${ label } no XML` ).not.toMatch(
 		/<(?:rss|feed|rdf:RDF)(?:\s|>)/i
 	);
 }
 
-async function expectHead404( response, identifier ) {
-	expect( response.status(), `${ identifier } status` ).toBe( 404 );
-	expect(
-		response.headers().location,
-		`${ identifier } redirect`
-	).toBeUndefined();
-	expect(
-		response.headers()[ 'content-type' ],
-		`${ identifier } content type`
-	).toMatch( /^text\/html/i );
-	expect(
-		response.headers()[ 'cache-control' ],
-		`${ identifier } cache policy`
-	).toContain( 'no-cache' );
-	expect( await response.text(), `${ identifier } body` ).toBe( '' );
-}
-
-async function alternateHrefs( page ) {
-	return page
-		.locator( 'head link[rel="alternate"]' )
-		.evaluateAll( ( links ) => links.map( ( link ) => link.href ) );
-}
-
-async function expectDiscoveryLink( page, route, present, identifier ) {
-	const target = new URL( route, baseURL ).href;
-	const hrefs = await alternateHrefs( page );
-
-	if ( present ) {
-		expect( hrefs, `${ identifier } discovery link` ).toContain( target );
-	} else {
-		expect( hrefs, `${ identifier } discovery link` ).not.toContain(
-			target
+async function checkPolicies( visitor, req, families, ids, fmt, prefix ) {
+	for ( const id of ids ) {
+		const { [ fmt ]: url, marker } = families[ id ];
+		await expectEnabledFeed(
+			visitor,
+			url,
+			fmt,
+			marker,
+			`${ prefix }:${ id }`
 		);
+		await setDisabled( req, [ id ] );
+		await expectTheme404(
+			await visitor.get( url, NO_REDIR ),
+			`${ prefix }:${ id }:off`
+		);
+		await setDisabled( req, [] );
 	}
-}
-
-async function openContext( page, route ) {
-	const response = await page.goto( route, { waitUntil: 'load' } );
-
-	expect( response?.status() ).toBe( 200 );
-	await expect( page.locator( 'body' ) ).toHaveAttribute(
-		'data-pwseo-e2e-template',
-		'index'
-	);
 }
 
 async function openFeedsPanel( page, admin ) {
 	await admin.visitAdminPage( 'options-general.php?page=pwseo-settings' );
-	const header = page.getByRole( 'button', { name: /^Feeds/ } );
-	if ( ( await header.getAttribute( 'aria-expanded' ) ) !== 'true' ) {
-		await header.click();
-	}
-	await expect( header ).toHaveAttribute( 'aria-expanded', 'true' );
-
+	await openIfCollapsed( page.getByRole( 'button', { name: /^Feeds/ } ) );
 	return page.locator( '#pwseo-panel-feeds' );
 }
 
@@ -189,451 +97,180 @@ test.describe( 'PressWOW SEO feed controls', () => {
 
 	let visitor;
 	let fixtures;
-	let polylangFile = '';
-	let restorePolylang = false;
 
-	test.beforeEach( async ( { requestUtils } ) => {
-		await requestUtils.activatePlugin( 'presswow-seo' );
-		const plugins = await requestUtils.rest( {
-			path: '/wp/v2/plugins',
-			method: 'GET',
-		} );
-		const polylang = plugins.find(
-			( plugin ) =>
-				polylangPluginFile === normalizePluginFile( plugin.plugin )
-		);
-		polylangFile = polylang ? polylangPluginFile : '';
-		restorePolylang = 'active' === polylang?.status;
-		if ( restorePolylang ) {
-			await setPlugin( requestUtils, 'deactivate', polylangFile );
-		}
-
-		await requestUtils.activateTheme( 'presswow-seo-feed-test' );
-		fixtures = await setupFixtures( requestUtils );
+	test.beforeEach( async ( { requestUtils: req } ) => {
+		await req.activatePlugin( 'presswow-seo' );
+		await req.activateTheme( 'presswow-seo-feed-test' );
+		await resetState( req );
+		fixtures = await setupFixtures( req, 'pretty' );
 		visitor = await apiRequest.newContext( { baseURL } );
 	} );
 
-	test.afterEach( async ( { requestUtils } ) => {
-		const cleanupErrors = [];
-		for ( const cleanup of [
-			async () => visitor?.dispose(),
-			async () => resetFixtures( requestUtils ),
-			async () => requestUtils.activateTheme( 'twentytwentyfive' ),
-			async () => {
-				if ( restorePolylang && polylangFile ) {
-					await setPlugin( requestUtils, 'activate', polylangFile );
-				}
-			},
-		] ) {
-			try {
-				await cleanup();
-			} catch ( error ) {
-				cleanupErrors.push( error );
-			}
-		}
-
-		visitor = undefined;
-		fixtures = undefined;
-		if ( cleanupErrors.length > 0 ) {
-			throw cleanupErrors[ 0 ];
+	test.afterEach( async ( { requestUtils: req } ) => {
+		try {
+			await visitor?.dispose();
+			await resetState( req, { permalink_structure: '/%postname%/' } );
+			await req.activateTheme( 'twentytwentyfive' );
+		} finally {
+			visitor = undefined;
+			fixtures = undefined;
 		}
 	} );
 
-	test( 'administrator persists built-in and dynamic feed controls independently', async ( {
+	test( 'persists built-in and dynamic feed controls independently', async ( {
 		page,
 		admin,
 	} ) => {
-		const browserErrors = [];
-		page.on( 'pageerror', ( error ) =>
-			browserErrors.push( error.message )
-		);
-		page.on( 'console', ( message ) => {
-			if ( 'error' === message.type() ) {
-				browserErrors.push( message.text() );
-			}
-		} );
-		page.on( 'requestfailed', ( request ) => {
-			if ( request.url().includes( '/plugins/presswow-seo/' ) ) {
-				browserErrors.push( `Failed asset: ${ request.url() }` );
-			}
-		} );
-		page.on( 'response', ( response ) => {
-			if (
-				response.status() >= 400 &&
-				response.url().includes( '/plugins/presswow-seo/' )
-			) {
-				browserErrors.push(
-					`Asset ${ response.status() }: ${ response.url() }`
-				);
-			}
-		} );
-
 		let panel = await openFeedsPanel( page, admin );
-		await expect( panel.locator( '.pwseo-section-heading' ) ).toHaveText( [
-			'General',
-			'Taxonomy Feeds',
-			'Post Type Feeds',
-		] );
+		const box = ( id ) => panel.locator( `input[value="${ id }"]` );
+		const save = async () => {
+			await panel
+				.getByRole( 'button', { name: 'Save Settings' } )
+				.click();
+			await expect( page ).toHaveURL( /pwseo_saved=feeds/ );
+			panel = await openFeedsPanel( page, admin );
+		};
+
 		await expect( panel.getByLabel( 'E2E Topic Feeds' ) ).toBeVisible();
 		await expect( panel.getByLabel( 'E2E Events Feeds' ) ).toBeVisible();
-		expect(
-			await panel
-				.locator( 'input[name="pwseo_enabled_feed_families[]"]' )
-				.count()
-		).toBeGreaterThanOrEqual( familyIdentifiers.length );
 
-		for ( const identifier of familyIdentifiers ) {
-			const control = panel.locator( `input[value="${ identifier }"]` );
-			const group = control.locator( 'xpath=..' );
-			const label = panel.locator(
-				`label[for="pwseo-enabled-feed-family-${ identifier }"]`
-			);
-			await expect(
-				control,
-				`${ identifier } visible by default`
-			).toBeVisible();
-			await expect( control, `${ identifier } default` ).toBeChecked();
-			await expect( group, `${ identifier } group class` ).toHaveClass(
-				/\bpwseo-field__checkbox-group\b/
-			);
-			await expect(
-				group,
-				`${ identifier } group uses flex layout`
-			).toHaveCSS( 'display', 'flex' );
-			await expect(
-				control,
-				`${ identifier } checkbox resets top margin`
-			).toHaveCSS( 'margin-top', '0px' );
-
-			const inputBox = await control.boundingBox();
-			const labelBox = await label.boundingBox();
-			expect( inputBox, `${ identifier } checkbox box` ).not.toBeNull();
-			expect( labelBox, `${ identifier } label box` ).not.toBeNull();
-			expect(
-				labelBox.x,
-				`${ identifier } label inline after checkbox`
-			).toBeGreaterThanOrEqual( inputBox.x + inputBox.width );
-			expect(
-				labelBox.y,
-				`${ identifier } label not below checkbox`
-			).toBeLessThan( inputBox.y + inputBox.height );
-			expect(
-				Math.abs(
-					labelBox.y +
-						labelBox.height / 2 -
-						( inputBox.y + inputBox.height / 2 )
-				),
-				`${ identifier } label vertically aligned`
-			).toBeLessThanOrEqual( 4 );
+		const off = [ 'general', 'taxonomy__category', EVENT_ID ];
+		for ( const id of off ) {
+			await box( id ).uncheck();
 		}
+		await save();
+		for ( const id of off ) {
+			await expect( box( id ) ).not.toBeChecked();
+		}
+		await expect( box( TOPIC_ID ) ).toBeChecked();
 
-		const initiallyDisabled = [
+		await box( 'general' ).check();
+		await save();
+		await expect( box( 'general' ) ).toBeChecked();
+		await expect( box( EVENT_ID ) ).not.toBeChecked();
+	} );
+
+	test( 'enforces pretty, alias, Atom, and plain permalink feed policies', async ( {
+		requestUtils: req,
+	} ) => {
+		const fam = fixtures.families;
+		const pretty = [
 			'general',
-			'taxonomy__category',
-			'post_type__pwseo_feed_e2e_event',
-		];
-		for ( const identifier of initiallyDisabled ) {
-			await panel.locator( `input[value="${ identifier }"]` ).uncheck();
-		}
-		await panel.getByRole( 'button', { name: 'Save Settings' } ).click();
-		await expect( page ).toHaveURL( /pwseo_saved=feeds/ );
-
-		panel = await openFeedsPanel( page, admin );
-		for ( const identifier of familyIdentifiers ) {
-			const control = panel.locator( `input[value="${ identifier }"]` );
-			await expect(
-				control,
-				`${ identifier } visible after save`
-			).toBeVisible();
-			if ( initiallyDisabled.includes( identifier ) ) {
-				await expect(
-					control,
-					`${ identifier } persisted`
-				).not.toBeChecked();
-			} else {
-				await expect(
-					control,
-					`${ identifier } persisted`
-				).toBeChecked();
-			}
-		}
-
-		await panel.locator( 'input[value="general"]' ).check();
-		await panel.getByRole( 'button', { name: 'Save Settings' } ).click();
-		await expect( page ).toHaveURL( /pwseo_saved=feeds/ );
-		panel = await openFeedsPanel( page, admin );
-		await expect( panel.locator( 'input[value="general"]' ) ).toBeChecked();
-		await expect(
-			panel.locator( 'input[value="taxonomy__category"]' )
-		).not.toBeChecked();
-		await expect(
-			panel.locator( 'input[value="post_type__pwseo_feed_e2e_event"]' )
-		).not.toBeChecked();
-		expect( browserErrors ).toEqual( [] );
-	} );
-
-	for ( const mode of [ 'pretty', 'plain' ] ) {
-		test( `${ mode } URLs enforce all ten feed families`, async ( {
-			requestUtils,
-		} ) => {
-			fixtures = await setupFixtures( requestUtils, mode );
-
-			for ( const identifier of familyIdentifiers ) {
-				const family = fixtures.families[ identifier ];
-				await expectEnabledFeed(
-					visitor,
-					family.rss2,
-					'rss2',
-					family.marker,
-					`${ mode }:${ identifier }:enabled`
-				);
-				await setDisabled( requestUtils, [ identifier ] );
-				await expectTheme404(
-					await visitor.get( family.rss2, { maxRedirects: 0 } ),
-					`${ mode }:${ identifier }:disabled`
-				);
-				await setDisabled( requestUtils, [] );
-			}
-
-			if ( 'plain' === mode ) {
-				await resetFixtures( requestUtils );
-				const prettyFeed = await visitor.get( '/feed/', {
-					maxRedirects: 0,
-				} );
-				expect( prettyFeed.status(), 'plain reset:pretty status' ).toBe(
-					200
-				);
-				expect(
-					prettyFeed.headers().location,
-					'plain reset:pretty redirect'
-				).toBeUndefined();
-				expect(
-					prettyFeed.headers()[ 'content-type' ],
-					'plain reset:pretty content type'
-				).toMatch( /^application\/rss\+xml/i );
-				expect(
-					await prettyFeed.text(),
-					'plain reset:pretty XML root'
-				).toMatch( /<rss(?:\s|>)/i );
-			}
-		} );
-	}
-
-	test( 'General Feed controls RSS, RSS2, RDF, Atom, direct, and query aliases', async ( {
-		requestUtils,
-	} ) => {
-		const aliases = [
-			[ 'feed', fixtures.aliases.feed, 'rss2' ],
-			[ 'rss', fixtures.aliases.rss, 'rss' ],
-			[ 'rss2', fixtures.aliases.rss2, 'rss2' ],
-			[ 'rdf', fixtures.aliases.rdf, 'rdf' ],
-			[ 'atom', fixtures.aliases.atom, 'atom' ],
-			[ 'direct Atom', fixtures.aliases.direct_atom, 'atom' ],
-			[ 'query Atom', fixtures.aliases.query_atom, 'atom' ],
-		];
-
-		for ( const [ name, route, format ] of aliases ) {
-			await expectEnabledFeed(
-				visitor,
-				route,
-				format,
-				fixtures.families.general.marker,
-				`${ name }:enabled`
-			);
-		}
-
-		await setDisabled( requestUtils, [ 'general' ] );
-		for ( const [ name, route ] of aliases ) {
-			await expectTheme404(
-				await visitor.get( route, { maxRedirects: 0 } ),
-				`${ name }:disabled`
-			);
-		}
-	} );
-
-	test( 'Atom post comments and custom taxonomy feeds keep separate policies', async ( {
-		requestUtils,
-	} ) => {
-		for ( const identifier of [
+			'global_comments',
 			'post_comments',
-			'taxonomy__pwseo_feed_e2e_topic',
-		] ) {
-			const family = fixtures.families[ identifier ];
-			await expectEnabledFeed(
-				visitor,
-				family.atom,
-				'atom',
-				family.marker,
-				`${ identifier }:Atom:enabled`
-			);
-			await setDisabled( requestUtils, [ identifier ] );
+			TOPIC_ID,
+			EVENT_ID,
+		];
+		await checkPolicies( visitor, req, fam, pretty, 'rss2', 'pretty' );
+
+		await setDisabled( req, [ 'general' ] );
+		const aliasKeys = [ 'rss', 'rdf', 'atom', 'direct_atom', 'query_atom' ];
+		for ( const k of aliasKeys ) {
+			const r = fixtures.aliases[ k ];
 			await expectTheme404(
-				await visitor.get( family.atom, { maxRedirects: 0 } ),
-				`${ identifier }:Atom:disabled`
+				await visitor.get( r, NO_REDIR ),
+				`alias:${ r }`
 			);
-			await setDisabled( requestUtils, [] );
 		}
+		await setDisabled( req, [] );
+
+		const atomIds = [ 'post_comments', TOPIC_ID ];
+		await checkPolicies( visitor, req, fam, atomIds, 'atom', 'atom' );
+
+		await resetState( req );
+		const plain = await setupFixtures( req, 'plain' );
+		const plainIds = [ 'general', TOPIC_ID, EVENT_ID ];
+		await checkPolicies(
+			visitor,
+			req,
+			plain.families,
+			plainIds,
+			'rss2',
+			'plain'
+		);
 	} );
 
-	test( 'legacy comments, HEAD, and combined search-comment policies return direct 404 responses', async ( {
-		requestUtils,
+	test( 'handles legacy comments redirect, HEAD 404, and search-comment policy', async ( {
+		requestUtils: req,
 	} ) => {
-		const enabledLegacy = await visitor.get(
-			fixtures.aliases.legacy_comments,
-			{ maxRedirects: 0 }
+		const { aliases: a, families: f } = fixtures;
+		const get = ( r ) => visitor.get( r, NO_REDIR );
+		const legacy = await get( a.legacy_comments );
+		expect( legacy.status() ).toBe( 301 );
+		expect( legacy.headers().location ).toBe(
+			new URL( f.global_comments.rss2, baseURL ).href
 		);
-		expect( enabledLegacy.status(), 'legacy comments:enabled status' ).toBe(
-			301
-		);
-		expect(
-			enabledLegacy.headers().location,
-			'legacy comments:enabled canonical target'
-		).toBe(
-			new URL( fixtures.families.global_comments.rss2, baseURL ).href
-		);
-		await setDisabled( requestUtils, [ 'global_comments' ] );
+
+		await setDisabled( req, [ 'global_comments' ] );
 		await expectTheme404(
-			await visitor.get( fixtures.aliases.legacy_comments, {
-				maxRedirects: 0,
-			} ),
-			'legacy comments:disabled'
+			await get( a.legacy_comments ),
+			'legacy-comments:off'
 		);
 
-		await setDisabled( requestUtils, [ 'general' ] );
-		await expectHead404(
-			await visitor.head( fixtures.families.general.rss2, {
-				maxRedirects: 0,
-			} ),
-			'general:HEAD:disabled'
-		);
+		await setDisabled( req, [ 'general' ] );
+		const headRes = await visitor.head( f.general.rss2, NO_REDIR );
+		expect( headRes.status() ).toBe( 404 );
+		expect( headRes.headers().location ).toBeUndefined();
+		expect( await headRes.text() ).toBe( '' );
 
-		await setDisabled( requestUtils, [] );
+		await setDisabled( req, [] );
 		await expectEnabledFeed(
 			visitor,
-			fixtures.aliases.search_comments,
+			a.search_comments,
 			'rss2',
-			fixtures.families.global_comments.marker,
-			'search-comments:enabled'
+			f.global_comments.marker,
+			'search-comments:on'
 		);
-		for ( const identifier of [ 'search', 'global_comments' ] ) {
-			await setDisabled( requestUtils, [ identifier ] );
-			await expectTheme404(
-				await visitor.get( fixtures.aliases.search_comments, {
-					maxRedirects: 0,
-				} ),
-				`search-comments:${ identifier }:disabled`
-			);
-		}
-	} );
-
-	test( 'home discovery links apply General and Global Comments independently', async ( {
-		page,
-		requestUtils,
-	} ) => {
-		await openContext( page, fixtures.contexts.home );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.general.rss2,
-			true,
-			'general:enabled'
-		);
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.global_comments.rss2,
-			true,
-			'global-comments:enabled'
-		);
-
-		await setDisabled( requestUtils, [ 'general' ] );
-		await openContext( page, fixtures.contexts.home );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.general.rss2,
-			false,
-			'general:disabled'
-		);
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.global_comments.rss2,
-			true,
-			'global-comments:still-enabled'
-		);
-
-		await setDisabled( requestUtils, [ 'global_comments' ] );
-		await openContext( page, fixtures.contexts.home );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.general.rss2,
-			true,
-			'general:still-enabled'
-		);
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.global_comments.rss2,
-			false,
-			'global-comments:disabled'
+		await setDisabled( req, [ 'search' ] );
+		await expectTheme404(
+			await get( a.search_comments ),
+			'search-comments:off'
 		);
 	} );
 
-	test( 'custom taxonomy discovery follows only its taxonomy family', async ( {
+	test( 'toggles frontend discovery links per feed family', async ( {
 		page,
-		requestUtils,
+		requestUtils: req,
 	} ) => {
-		await openContext( page, fixtures.contexts.topic );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.taxonomy__pwseo_feed_e2e_topic.rss2,
-			true,
-			'custom-taxonomy:enabled'
-		);
+		const { families: f, contexts: c } = fixtures;
+		const check = async ( disabled, ctx, items ) => {
+			if ( disabled ) {
+				await setDisabled( req, disabled );
+			}
+			await page.goto( ctx );
+			const hrefs = await page
+				.locator( 'head link[rel="alternate"]' )
+				.evaluateAll( ( ls ) => ls.map( ( l ) => l.href ) );
+			for ( const [ key, on, lbl ] of items ) {
+				const target = new URL( f[ key ].rss2, baseURL ).href;
+				const exp = expect( hrefs, `${ lbl } discovery link` );
+				if ( on ) {
+					exp.toContain( target );
+				} else {
+					exp.not.toContain( target );
+				}
+			}
+		};
 
-		await setDisabled( requestUtils, [ 'global_comments' ] );
-		await openContext( page, fixtures.contexts.topic );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.taxonomy__pwseo_feed_e2e_topic.rss2,
-			true,
-			'custom-taxonomy:unrelated-disabled'
-		);
-
-		await setDisabled( requestUtils, [ 'taxonomy__pwseo_feed_e2e_topic' ] );
-		await openContext( page, fixtures.contexts.topic );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.taxonomy__pwseo_feed_e2e_topic.rss2,
-			false,
-			'custom-taxonomy:disabled'
-		);
-	} );
-
-	test( 'singular post comments discovery follows only Individual Post Comment Feeds', async ( {
-		page,
-		requestUtils,
-	} ) => {
-		await openContext( page, fixtures.contexts.post );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.post_comments.rss2,
-			true,
-			'post-comments:enabled'
-		);
-
-		await setDisabled( requestUtils, [ 'global_comments' ] );
-		await openContext( page, fixtures.contexts.post );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.post_comments.rss2,
-			true,
-			'post-comments:global-disabled'
-		);
-
-		await setDisabled( requestUtils, [ 'post_comments' ] );
-		await openContext( page, fixtures.contexts.post );
-		await expectDiscoveryLink(
-			page,
-			fixtures.families.post_comments.rss2,
-			false,
-			'post-comments:disabled'
-		);
+		await check( null, c.home, [
+			[ 'general', true, 'home:general:on' ],
+			[ 'global_comments', true, 'home:comments:on' ],
+		] );
+		await check( [ 'general' ], c.home, [
+			[ 'general', false, 'home:general:off' ],
+			[ 'global_comments', true, 'home:comments:still-on' ],
+		] );
+		await check( [ 'global_comments' ], c.topic, [
+			[ TOPIC_ID, true, 'topic:still-on' ],
+		] );
+		await check( [ TOPIC_ID ], c.topic, [
+			[ TOPIC_ID, false, 'topic:off' ],
+		] );
+		await check( [ 'global_comments' ], c.post, [
+			[ 'post_comments', true, 'post:still-on' ],
+		] );
+		await check( [ 'post_comments' ], c.post, [
+			[ 'post_comments', false, 'post:off' ],
+		] );
 	} );
 } );

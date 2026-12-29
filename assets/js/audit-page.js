@@ -1,506 +1,439 @@
 /**
- * SEO Audit page — progressive AJAX audit runner.
+ * Unified progressive AJAX runner for SEO Audit and Feed Audit admin pages.
  *
  * @package
  */
 
-/* global jQuery, pwseoAudit */
-( function ( $ ) {
+( function () {
 	'use strict';
 
+	const cfg = window.pwseoAudit || window.pwseoFeedAudit;
+	if ( ! cfg ) {
+		return;
+	}
+
+	const isFeed = Boolean(
+		cfg.isFeed || ( ! window.pwseoAudit && window.pwseoFeedAudit )
+	);
+	const MODES = {
+		seo: {
+			prefix: 'pwseo-audit',
+			countPrefix: 'pwseo-count-',
+			initAction: 'pwseo_audit_init',
+			runAction: 'pwseo_audit_run',
+			order: 'preview content-seo technical structured-data google-news eeat'.split(
+				' '
+			),
+			autoExpand: new Set( [ 'preview', 'google-news', 'eeat' ] ),
+		},
+		feed: {
+			prefix: 'pwseo-feed-audit',
+			countPrefix: 'pwseo-feed-count-',
+			initAction: 'pwseo_feed_audit_init',
+			runAction: 'pwseo_feed_audit_run',
+			order: 'delivery feed-details feed-items linked-articles'.split(
+				' '
+			),
+			autoExpand: new Set( [ 'linked-articles' ] ),
+		},
+	};
+	const mode = MODES[ isFeed ? 'feed' : 'seo' ];
+	const STATUS_ICONS = { green: '✓', yellow: '!', red: '✕' };
+	const GAUGE_COLORS = {
+		green: 'var(--wpds-color-background-indicator-success, #00a32a)',
+		yellow: 'var(--wpds-color-background-indicator-warning, #dba617)',
+		red: 'var(--wpds-color-background-indicator-error, #d63638)',
+		pending: 'var(--wpds-color-stroke-surface-neutral, #c3c4c7)',
+	};
+	const HTML_ESC = {
+		'&': '&amp;',
+		'<': '&lt;',
+		'>': '&gt;',
+		'"': '&quot;',
+		"'": '&#39;',
+	};
+	const GAUGE_CIRC = 2 * Math.PI * 85;
+	const MAX_CONCURRENT = 3;
+	const STAGGER_DELAY = 300;
+
 	const state = {
+		runId: 0,
 		sessionId: '',
 		url: '',
 		checks: [],
 		results: {},
+		cards: new Map(),
 		completed: 0,
-		total: 0,
 		activeFilter: 'all',
 	};
 
-	const STATUS_ICONS = {
-		green: '✓',
-		yellow: '!',
-		red: '✕',
-		running: '',
-		hidden: '',
+	const byId = ( id ) => document.getElementById( id );
+	const el = ( suffix ) => byId( `${ mode.prefix }-${ suffix }` );
+	const escHtml = ( s ) =>
+		String( s ?? '' ).replace( /[&<>"']/g, ( c ) => HTML_ESC[ c ] );
+	const setText = ( node, text ) => {
+		if ( node ) {
+			node.textContent = String( text );
+		}
+	};
+	const setShow = ( node, visible ) => {
+		if ( node ) {
+			node.style.display = visible ? '' : 'none';
+		}
 	};
 
-	const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 85; // ~534.07
-
-	/* ── Init ──────────────────────────────────────────────────── */
-
-	$( document ).ready( function () {
-		bindEvents();
-
-		// Auto-start audit if URL is provided via query parameter.
-		if ( pwseoAudit.auditUrl ) {
-			$( '#pwseo-audit-url' ).val( pwseoAudit.auditUrl );
-			startAudit( pwseoAudit.auditUrl );
+	async function postAjax( params ) {
+		const res = await fetch( cfg.ajaxUrl, {
+			method: 'POST',
+			credentials: 'same-origin',
+			body: new URLSearchParams( params ),
+		} );
+		const data = await res.json().catch( () => null );
+		if ( data && typeof data === 'object' ) {
+			return data;
 		}
-	} );
+		throw new Error( `HTTP ${ res.status }` );
+	}
 
-	function bindEvents() {
-		// Start audit from URL input.
-		$( '#pwseo-audit-start' ).on( 'click', function () {
-			const url = $( '#pwseo-audit-url' ).val().trim();
+	const setBrowserUrl = ( url ) =>
+		window.history?.replaceState?.(
+			{ auditUrl: url },
+			'',
+			url
+				? `${ cfg.pageUrl }&url=${ encodeURIComponent( url ) }`
+				: cfg.pageUrl
+		);
+
+	function updateGauge( score, status ) {
+		const circle = el( 'gauge-circle' );
+		if ( circle ) {
+			circle.style.strokeDashoffset = String(
+				GAUGE_CIRC * ( 1 - score / 100 )
+			);
+			circle.style.stroke =
+				GAUGE_COLORS[ status ] || GAUGE_COLORS.pending;
+		}
+		setText( el( 'gauge-score' ), score );
+	}
+
+	function updateProgress( withGauge = true ) {
+		const counts = { all: 0, green: 0, yellow: 0, red: 0 };
+		let totalScore = 0;
+		let scored = 0;
+
+		for ( const res of Object.values( state.results ) ) {
+			if ( res.status === 'hidden' ) {
+				continue;
+			}
+			counts[ res.status ] = ( counts[ res.status ] || 0 ) + 1;
+			counts.all++;
+			if ( res.score !== null ) {
+				totalScore += res.score;
+				scored++;
+			}
+		}
+		for ( const [ k, v ] of Object.entries( counts ) ) {
+			setText( byId( `${ mode.countPrefix }${ k }` ), v );
+		}
+		if ( withGauge ) {
+			const score = scored ? Math.round( totalScore / scored ) : 0;
+			let status = 'red';
+			if ( score > 90 ) {
+				status = 'green';
+			} else if ( score > 50 ) {
+				status = 'yellow';
+			}
+			updateGauge( score, status );
+		}
+	}
+
+	function setActionLinks( url, editUrl ) {
+		el( 'action-open' )?.setAttribute( 'href', url );
+		if ( editUrl ) {
+			el( 'action-edit' )?.setAttribute( 'href', editUrl );
+		}
+		setShow( el( 'action-edit-wrap' ), Boolean( editUrl ) );
+	}
+
+	function applyFilter( card ) {
+		const status = card.dataset.status;
+		card.classList.toggle(
+			'pwseo-audit__hidden',
+			state.activeFilter !== 'all' &&
+				status !== state.activeFilter &&
+				status !== 'running'
+		);
+	}
+
+	function setActiveFilter( filter ) {
+		state.activeFilter = filter;
+		document
+			.querySelectorAll( '.pwseo-audit__filter-btn' )
+			.forEach( ( btn ) =>
+				btn.classList.toggle(
+					'pwseo-audit__filter-btn--active',
+					btn.dataset.filter === filter
+				)
+			);
+		state.cards.forEach( applyFilter );
+	}
+
+	function setView( isResults ) {
+		setShow( el( 'url-list' ), ! isResults );
+		setShow( el( 'results' ), isResults );
+		setShow( el( 'back' ), isResults );
+		if ( ! isResults ) {
+			state.runId++;
+			setBrowserUrl( '' );
+		}
+	}
+
+	function renderCheckPlaceholders() {
+		const container = el( 'categories' );
+		state.cards.clear();
+		if ( ! container ) {
+			return;
+		}
+		const grouped = {};
+		for ( const check of state.checks ) {
+			( grouped[ check.category ] ||= [] ).push( check );
+		}
+		const ordered = [
+			...mode.order.filter( ( k ) => grouped[ k ] ),
+			...Object.keys( grouped ).filter(
+				( k ) => ! mode.order.includes( k )
+			),
+		];
+
+		container.innerHTML = ordered
+			.map( ( cat ) => {
+				const label =
+					cfg.i18n[ cat ] ||
+					cat
+						.replace( /-/g, ' ' )
+						.replace( /\b\w/g, ( c ) => c.toUpperCase() );
+				const cards = grouped[ cat ]
+					.map(
+						( c ) =>
+							`<div class="pwseo-audit__check pwseo-audit__check--running" data-check-id="${ escHtml( c.id ) }" data-status="running">` +
+							'<div class="pwseo-audit__check-header">' +
+							'<span class="pwseo-audit__check-status pwseo-audit__check-status--running"><span class="pwseo-audit__spinner"></span></span>' +
+							`<div class="pwseo-audit__check-info"><div class="pwseo-audit__check-name">${ escHtml( c.name ) }</div><div class="pwseo-audit__check-desc">${ escHtml( c.description ) }</div></div>` +
+							'<span class="pwseo-audit__check-toggle dashicons dashicons-arrow-down-alt2"></span>' +
+							'</div><div class="pwseo-audit__check-detail"></div></div>'
+					)
+					.join( '' );
+				return `<div class="pwseo-audit__category" data-category="${ escHtml( cat ) }"><h3 class="pwseo-audit__category-title">${ escHtml( label ) }</h3><div class="pwseo-audit__checks">${ cards }</div></div>`;
+			} )
+			.join( '' );
+
+		container
+			.querySelectorAll( '.pwseo-audit__check' )
+			.forEach( ( card ) => {
+				state.cards.set( card.dataset.checkId, card );
+			} );
+	}
+
+	function updateCheckCard( checkId, res ) {
+		const card = state.cards.get( checkId );
+		if ( ! card ) {
+			return;
+		}
+		if ( res.status === 'hidden' ) {
+			card.remove();
+			state.cards.delete( checkId );
+			return;
+		}
+		card.className = `pwseo-audit__check pwseo-audit__check--${ res.status }`;
+		card.dataset.status = res.status;
+
+		const statusEl = card.querySelector( '.pwseo-audit__check-status' );
+		if ( statusEl ) {
+			statusEl.className = `pwseo-audit__check-status pwseo-audit__check-status--${ res.status }`;
+			statusEl.textContent = STATUS_ICONS[ res.status ] || '';
+		}
+
+		const detail = card.querySelector( '.pwseo-audit__check-detail' );
+		if ( detail ) {
+			detail.innerHTML = res.html;
+			const cat = card.closest( '.pwseo-audit__category' )?.dataset
+				.category;
+			if ( mode.autoExpand.has( cat ) ) {
+				detail.classList.add( 'pwseo-audit__check-detail--open' );
+				card.querySelector(
+					'.pwseo-audit__check-toggle'
+				)?.classList.add( 'pwseo-audit__check-toggle--open' );
+			}
+		}
+		applyFilter( card );
+	}
+
+	async function runSingleCheck( check, runId ) {
+		let res = null;
+		try {
+			const data = await postAjax( {
+				action: mode.runAction,
+				_nonce: cfg.nonce,
+				check_id: check.id,
+				session_id: state.sessionId,
+				url: state.url,
+			} );
+			res = data.success ? data.data.result : null;
+		} catch {
+			res = null;
+		}
+		if ( runId !== state.runId ) {
+			return;
+		}
+		res ||= {
+			status: 'red',
+			html: `<p>${ escHtml( cfg.i18n.checkError ) }</p>`,
+			score: 0,
+		};
+		state.results[ check.id ] = res;
+		updateCheckCard( check.id, res );
+	}
+
+	function runChecksStaggered( runId ) {
+		let next = 0;
+		function worker() {
+			if ( runId !== state.runId || next >= state.checks.length ) {
+				return;
+			}
+			runSingleCheck( state.checks[ next++ ], runId ).finally( () => {
+				if ( runId !== state.runId ) {
+					return;
+				}
+				state.completed++;
+				updateProgress();
+				if ( state.completed >= state.checks.length ) {
+					setText( el( 'status-text' ), cfg.i18n.complete );
+				} else {
+					worker();
+				}
+			} );
+		}
+		const count = Math.min( MAX_CONCURRENT, state.checks.length );
+		for ( let i = 0; i < count; i++ ) {
+			window.setTimeout( worker, i * STAGGER_DELAY );
+		}
+	}
+
+	async function startAudit( url ) {
+		const input = el( 'url' );
+		if ( ! /^https?:\/\/.+/i.test( url ) ) {
+			input?.setCustomValidity( cfg.i18n.invalidUrl );
+			input?.reportValidity();
+			return;
+		}
+		input?.setCustomValidity( '' );
+
+		const runId = ++state.runId;
+		Object.assign( state, {
+			url,
+			results: {},
+			completed: 0,
+			checks: [],
+		} );
+		state.cards.clear();
+		setActiveFilter( 'all' );
+		setView( true );
+		setBrowserUrl( url );
+		updateGauge( 0, 'pending' );
+		setText( el( 'status-text' ), cfg.i18n.running );
+		const container = el( 'categories' );
+		if ( container ) {
+			container.innerHTML = '';
+		}
+		updateProgress( false );
+		setActionLinks( url, '' );
+
+		try {
+			const res = await postAjax( {
+				action: mode.initAction,
+				_nonce: cfg.nonce,
+				url,
+			} );
+			if ( runId !== state.runId ) {
+				return;
+			}
+			if ( ! res.success ) {
+				setText( el( 'status-text' ), res.data || cfg.i18n.fetchError );
+				return;
+			}
+			state.sessionId = res.data.session_id;
+			state.checks = res.data.checks;
+			setActionLinks( url, res.data.edit_url || '' );
+			renderCheckPlaceholders();
+			runChecksStaggered( runId );
+		} catch {
+			if ( runId === state.runId ) {
+				setText( el( 'status-text' ), cfg.i18n.fetchError );
+			}
+		}
+	}
+
+	function init() {
+		const urlInput = el( 'url' );
+		const startBtn = el( 'start' );
+		startBtn?.addEventListener( 'click', () => {
+			const url = urlInput?.value.trim();
 			if ( url ) {
 				startAudit( url );
 			}
 		} );
-
-		// Enter key in URL input.
-		$( '#pwseo-audit-url' ).on( 'keydown', function ( e ) {
-			if ( e.which === 13 ) {
-				e.preventDefault();
-				$( '#pwseo-audit-start' ).trigger( 'click' );
+		urlInput?.addEventListener( 'keydown', ( event ) => {
+			if ( event.key === 'Enter' ) {
+				event.preventDefault();
+				startBtn?.click();
 			}
 		} );
-
-		// Start audit from URL list (intercept link click for SPA behavior).
-		$( document ).on( 'click', '.pwseo-audit__run-btn', function ( e ) {
-			e.preventDefault();
-			const url = $( this ).data( 'url' );
-			$( '#pwseo-audit-url' ).val( url );
-			startAudit( url );
+		el( 'back' )?.addEventListener( 'click', ( event ) => {
+			event.preventDefault();
+			setView( false );
 		} );
 
-		// Back to URL list.
-		$( '#pwseo-audit-back' ).on( 'click', function ( e ) {
-			e.preventDefault();
-			showUrlList();
-		} );
-
-		// Filter buttons.
-		$( document ).on( 'click', '.pwseo-audit__filter-btn', function () {
-			const filter = $( this ).data( 'filter' );
-			setFilter( filter );
-		} );
-
-		// Toggle check detail.
-		$( document ).on( 'click', '.pwseo-audit__check-header', function () {
-			const $check = $( this ).closest( '.pwseo-audit__check' );
-			const $detail = $check.find( '.pwseo-audit__check-detail' );
-			const $toggle = $( this ).find( '.pwseo-audit__check-toggle' );
-
-			$detail.slideToggle( 200 );
-			$toggle.toggleClass( 'pwseo-audit__check-toggle--open' );
-		} );
-	}
-
-	/* ── Audit flow ────────────────────────────────────────────── */
-
-	function startAudit( url ) {
-		// Validate URL is a proper HTTP(S) URL.
-		if ( ! /^https?:\/\/.+/i.test( url ) ) {
-			const input = document.getElementById( 'pwseo-audit-url' );
-			input.setCustomValidity( pwseoAudit.i18n.invalidUrl );
-			input.reportValidity();
-			return;
-		}
-		document.getElementById( 'pwseo-audit-url' ).setCustomValidity( '' );
-
-		// Reset state.
-		state.url = url;
-		state.results = {};
-		state.completed = 0;
-		state.total = 0;
-		state.checks = [];
-		state.activeFilter = 'all';
-
-		showResults();
-		updateBrowserUrl( url );
-		updateGauge( 0, 'pending' );
-		updateStatusText( pwseoAudit.i18n.running );
-		$( '#pwseo-audit-categories' ).empty();
-		updateCounts();
-		updateActionLinks( url, '' );
-
-		// Init AJAX — fetch URL and get check list.
-		$.post( pwseoAudit.ajaxUrl, {
-			action: 'pwseo_audit_init',
-			_nonce: pwseoAudit.nonce,
-			url,
-		} )
-			.done( function ( response ) {
-				if ( ! response.success ) {
-					updateStatusText(
-						response.data || pwseoAudit.i18n.fetchError
-					);
-					return;
+		document.addEventListener( 'click', ( event ) => {
+			const runBtn = event.target.closest( '.pwseo-audit__run-btn' );
+			if ( runBtn ) {
+				event.preventDefault();
+				const url = runBtn.dataset.url || '';
+				if ( urlInput ) {
+					urlInput.value = url;
 				}
-
-				state.sessionId = response.data.session_id;
-				state.checks = response.data.checks;
-				state.total = state.checks.length;
-
-				updateActionLinks( url, response.data.edit_url || '' );
-				renderCheckPlaceholders();
-				runChecksStaggered();
-			} )
-			.fail( function () {
-				updateStatusText( pwseoAudit.i18n.fetchError );
-			} );
-	}
-
-	const MAX_CONCURRENT = 3;
-	const STAGGER_DELAY = 300; // ms between launching each check
-
-	function runChecksStaggered() {
-		const queue = state.checks.slice();
-		let running = 0;
-		let launched = 0;
-
-		function tryLaunchNext() {
-			if ( launched >= queue.length ) {
+				startAudit( url );
 				return;
 			}
-			if ( running >= MAX_CONCURRENT ) {
-				return;
-			}
-
-			const check = queue[ launched ];
-			launched++;
-			running++;
-			runSingleCheck( check, function () {
-				running--;
-				state.completed++;
-				updateProgress();
-				tryLaunchNext();
-				if ( state.completed >= state.total ) {
-					onAuditComplete();
-				}
-			} );
-
-			// Stagger the next launch.
-			if ( launched < queue.length && running < MAX_CONCURRENT ) {
-				setTimeout( tryLaunchNext, STAGGER_DELAY );
-			}
-		}
-
-		// Kick off the first batch with staggered starts.
-		for ( let i = 0; i < Math.min( MAX_CONCURRENT, queue.length ); i++ ) {
-			setTimeout( tryLaunchNext, i * STAGGER_DELAY );
-		}
-	}
-
-	function runSingleCheck( check, onComplete ) {
-		$.post( pwseoAudit.ajaxUrl, {
-			action: 'pwseo_audit_run',
-			_nonce: pwseoAudit.nonce,
-			check_id: check.id,
-			session_id: state.sessionId,
-			url: state.url,
-		} )
-			.done( function ( response ) {
-				if ( response.success ) {
-					state.results[ check.id ] = response.data.result;
-					updateCheckCard( check.id, response.data.result );
-				} else {
-					const errorResult = {
-						status: 'red',
-						html: '<p>' + pwseoAudit.i18n.checkError + '</p>',
-						score: 0,
-					};
-					state.results[ check.id ] = errorResult;
-					updateCheckCard( check.id, errorResult );
-				}
-			} )
-			.fail( function () {
-				const errorResult = {
-					status: 'red',
-					html: '<p>' + pwseoAudit.i18n.checkError + '</p>',
-					score: 0,
-				};
-				state.results[ check.id ] = errorResult;
-				updateCheckCard( check.id, errorResult );
-			} )
-			.always( onComplete );
-	}
-
-	function onAuditComplete() {
-		updateStatusText( pwseoAudit.i18n.complete );
-	}
-
-	/* ── UI rendering ──────────────────────────────────────────── */
-
-	// Explicit category ordering — preview always first.
-	const CATEGORY_ORDER = [
-		'preview',
-		'content-seo',
-		'technical',
-		'structured-data',
-		'google-news',
-		'eeat',
-	];
-
-	function renderCheckPlaceholders() {
-		const categories = {};
-
-		// Group checks by category.
-		state.checks.forEach( function ( check ) {
-			if ( ! categories[ check.category ] ) {
-				categories[ check.category ] = [];
-			}
-			categories[ check.category ].push( check );
-		} );
-
-		const $container = $( '#pwseo-audit-categories' );
-		$container.empty();
-
-		// Sort category keys: known order first, then any unknown.
-		const sortedKeys = CATEGORY_ORDER.filter( function ( k ) {
-			return categories[ k ];
-		} );
-		Object.keys( categories ).forEach( function ( k ) {
-			if ( sortedKeys.indexOf( k ) === -1 ) {
-				sortedKeys.push( k );
-			}
-		} );
-
-		sortedKeys.forEach( function ( category ) {
-			const categoryLabel = pwseoAudit.i18n[ category ] || category;
-			const $section = $(
-				'<div class="pwseo-audit__category" data-category="' +
-					category +
-					'">' +
-					'<h3 class="pwseo-audit__category-title">' +
-					escHtml( categoryLabel ) +
-					'</h3>' +
-					'<div class="pwseo-audit__checks"></div>' +
-					'</div>'
+			const filterBtn = event.target.closest(
+				'.pwseo-audit__filter-btn'
 			);
-
-			const $checks = $section.find( '.pwseo-audit__checks' );
-
-			categories[ category ].forEach( function ( check ) {
-				$checks.append( buildCheckCard( check ) );
-			} );
-
-			$container.append( $section );
-		} );
-	}
-
-	function buildCheckCard( check ) {
-		return $(
-			'<div class="pwseo-audit__check pwseo-audit__check--running" data-check-id="' +
-				check.id +
-				'" data-status="running">' +
-				'<div class="pwseo-audit__check-header">' +
-				'<span class="pwseo-audit__check-status pwseo-audit__check-status--running">' +
-				'<span class="pwseo-audit__spinner"></span>' +
-				'</span>' +
-				'<div class="pwseo-audit__check-info">' +
-				'<div class="pwseo-audit__check-name">' +
-				escHtml( check.name ) +
-				'</div>' +
-				'<div class="pwseo-audit__check-desc">' +
-				escHtml( check.description ) +
-				'</div>' +
-				'</div>' +
-				'<span class="pwseo-audit__check-toggle dashicons dashicons-arrow-down-alt2"></span>' +
-				'</div>' +
-				'<div class="pwseo-audit__check-detail"></div>' +
-				'</div>'
-		);
-	}
-
-	function updateCheckCard( checkId, result ) {
-		const $card = $( '[data-check-id="' + checkId + '"]' );
-
-		// Hidden status — remove the card entirely.
-		if ( result.status === 'hidden' ) {
-			$card.remove();
-			return;
-		}
-
-		// Update status.
-		$card
-			.removeClass(
-				'pwseo-audit__check--running pwseo-audit__check--green pwseo-audit__check--yellow pwseo-audit__check--red'
-			)
-			.addClass( 'pwseo-audit__check--' + result.status )
-			.attr( 'data-status', result.status );
-
-		// Update status icon.
-		const $statusEl = $card.find( '.pwseo-audit__check-status' );
-		$statusEl
-			.removeClass(
-				'pwseo-audit__check-status--running pwseo-audit__check-status--green pwseo-audit__check-status--yellow pwseo-audit__check-status--red'
-			)
-			.addClass( 'pwseo-audit__check-status--' + result.status )
-			.html( STATUS_ICONS[ result.status ] );
-
-		// Update detail.
-		const $detail = $card.find( '.pwseo-audit__check-detail' );
-		$detail.html( result.html );
-
-		// Auto-expand preview and eeat cards.
-		const category = $card
-			.closest( '.pwseo-audit__category' )
-			.data( 'category' );
-		if (
-			category === 'preview' ||
-			category === 'google-news' ||
-			category === 'eeat'
-		) {
-			$detail.show();
-			$card
-				.find( '.pwseo-audit__check-toggle' )
-				.addClass( 'pwseo-audit__check-toggle--open' );
-		}
-
-		// Apply current filter.
-		applyFilterToCard( $card );
-	}
-
-	function updateProgress() {
-		// Calculate score from completed results (hidden checks excluded).
-		let totalScore = 0;
-		let count = 0;
-
-		Object.keys( state.results ).forEach( function ( id ) {
-			const r = state.results[ id ];
-			if ( r.status !== 'hidden' && r.score !== null ) {
-				totalScore += r.score;
-				count++;
+			if ( filterBtn ) {
+				setActiveFilter( filterBtn.dataset.filter || 'all' );
+				return;
+			}
+			const header = event.target.closest( '.pwseo-audit__check-header' );
+			if ( header ) {
+				header
+					.closest( '.pwseo-audit__check' )
+					?.querySelector( '.pwseo-audit__check-detail' )
+					?.classList.toggle( 'pwseo-audit__check-detail--open' );
+				header
+					.querySelector( '.pwseo-audit__check-toggle' )
+					?.classList.toggle( 'pwseo-audit__check-toggle--open' );
 			}
 		} );
 
-		const score = count > 0 ? Math.round( totalScore / count ) : 0;
-		let gaugeStatus = 'red';
-		if ( score > 90 ) {
-			gaugeStatus = 'green';
-		} else if ( score > 50 ) {
-			gaugeStatus = 'yellow';
-		}
-
-		updateGauge( score, gaugeStatus );
-		updateCounts();
-	}
-
-	function updateGauge( score, status ) {
-		const $circle = $( '#pwseo-audit-gauge-circle' );
-		const $score = $( '#pwseo-audit-gauge-score' );
-		const offset =
-			GAUGE_CIRCUMFERENCE - ( score / 100 ) * GAUGE_CIRCUMFERENCE;
-
-		const colors = {
-			green: '#00a32a',
-			yellow: '#dba617',
-			red: '#d63638',
-			pending: '#c3c4c7',
-		};
-
-		$circle
-			.css( 'stroke-dashoffset', String( offset ) )
-			.css( 'stroke', colors[ status ] || colors.pending );
-
-		$score.text( score );
-	}
-
-	function updateStatusText( text ) {
-		$( '#pwseo-audit-status-text' ).text( text );
-	}
-
-	function updateCounts() {
-		const counts = { all: 0, green: 0, yellow: 0, red: 0 };
-
-		Object.keys( state.results ).forEach( function ( id ) {
-			const s = state.results[ id ].status;
-			if ( s === 'hidden' ) {
-				return; // Hidden checks are not counted.
+		if ( cfg.auditUrl && urlInput ) {
+			urlInput.value = cfg.auditUrl;
+			if ( ! isFeed || cfg.hasAuditUrl ) {
+				startAudit( cfg.auditUrl );
 			}
-			counts[ s ] = ( counts[ s ] || 0 ) + 1;
-			counts.all++;
-		} );
-
-		$( '#pwseo-count-all' ).text( counts.all );
-		$( '#pwseo-count-green' ).text( counts.green );
-		$( '#pwseo-count-yellow' ).text( counts.yellow );
-		$( '#pwseo-count-red' ).text( counts.red );
-	}
-
-	/* ── Filters ───────────────────────────────────────────────── */
-
-	function setFilter( filter ) {
-		state.activeFilter = filter;
-
-		$( '.pwseo-audit__filter-btn' ).removeClass(
-			'pwseo-audit__filter-btn--active'
-		);
-		$( '.pwseo-audit__filter-btn[data-filter="' + filter + '"]' ).addClass(
-			'pwseo-audit__filter-btn--active'
-		);
-
-		$( '.pwseo-audit__check' ).each( function () {
-			applyFilterToCard( $( this ) );
-		} );
-	}
-
-	function applyFilterToCard( $card ) {
-		const cardStatus = $card.attr( 'data-status' );
-
-		if (
-			state.activeFilter === 'all' ||
-			cardStatus === state.activeFilter ||
-			cardStatus === 'running'
-		) {
-			$card.removeClass( 'pwseo-audit__hidden' );
-		} else {
-			$card.addClass( 'pwseo-audit__hidden' );
 		}
 	}
 
-	/* ── View switching ────────────────────────────────────────── */
-
-	function showResults() {
-		$( '#pwseo-audit-url-list' ).hide();
-		$( '#pwseo-audit-results' ).show();
-		$( '#pwseo-audit-back' ).show();
+	if ( document.readyState === 'loading' ) {
+		document.addEventListener( 'DOMContentLoaded', init );
+	} else {
+		init();
 	}
-
-	function showUrlList() {
-		$( '#pwseo-audit-results' ).hide();
-		$( '#pwseo-audit-url-list' ).show();
-		$( '#pwseo-audit-back' ).hide();
-		updateBrowserUrl( '' );
-	}
-
-	/* ── Helpers ────────────────────────────────────────────────── */
-
-	/**
-	 * Update the browser URL to include or remove the audit URL parameter.
-	 * @param {string} url Audited URL.
-	 */
-	function updateBrowserUrl( url ) {
-		const base = pwseoAudit.pageUrl;
-		const newUrl = url ? base + '&url=' + encodeURIComponent( url ) : base;
-
-		if ( window.history && window.history.replaceState ) {
-			window.history.replaceState( { auditUrl: url }, '', newUrl );
-		}
-	}
-
-	/**
-	 * Populate the action links panel.
-	 * @param {string} url     Audited URL.
-	 * @param {string} editUrl Edit URL, when available.
-	 */
-	function updateActionLinks( url, editUrl ) {
-		$( '#pwseo-audit-action-open' ).attr( 'href', url );
-
-		if ( editUrl ) {
-			$( '#pwseo-audit-action-edit' ).attr( 'href', editUrl );
-			$( '#pwseo-audit-action-edit-wrap' ).show();
-		} else {
-			$( '#pwseo-audit-action-edit-wrap' ).hide();
-		}
-	}
-
-	function escHtml( text ) {
-		const div = document.createElement( 'div' );
-		div.appendChild( document.createTextNode( text ) );
-		return div.innerHTML;
-	}
-} )( jQuery );
+} )();

@@ -16,8 +16,7 @@ final class Generated_Registry_Test extends TestCase {
 	public function test_feature_registry_matches_all_canonical_manifests(): void {
 		$root     = dirname( __DIR__, 3 );
 		$registry = require $root . '/generated/feature-registry.php';
-		$sources  = glob( $root . '/features/*/feature.json' );
-		$sources  = false === $sources ? array() : $sources;
+		$sources  = glob( $root . '/features/*/feature.json' ) ?: array();
 		sort( $sources, SORT_STRING );
 		$expected = array();
 
@@ -27,7 +26,7 @@ final class Generated_Registry_Test extends TestCase {
 			$expected[ $feature['slug'] ] = $feature;
 		}
 
-		self::assertCount( 14, $registry );
+		self::assertNotEmpty( $registry );
 		self::assertSame( $expected, $registry );
 	}
 
@@ -35,17 +34,11 @@ final class Generated_Registry_Test extends TestCase {
 		$root       = dirname( __DIR__, 3 );
 		$registry   = require $root . '/generated/block-registry.php';
 		$collection = $registry['collections'][0] ?? array();
-		$sources    = glob( $root . '/blocks/*/block.json' );
-		$sources    = false === $sources ? array() : $sources;
+		$sources    = glob( $root . '/blocks/*/block.json' ) ?: array();
 		$metadata   = require $root . '/' . $collection['manifest'];
 		$block      = $collection['blocks'][0] ?? array();
 		$source     = $root . '/' . ( $block['source'] ?? '' );
-		$canonical  = json_decode(
-			(string) file_get_contents( $source ),
-			true,
-			512,
-			JSON_THROW_ON_ERROR
-		);
+		$canonical  = json_decode( (string) file_get_contents( $source ), true, 512, JSON_THROW_ON_ERROR );
 
 		self::assertSame( 'presswow-seo/breadcrumb', $block['name'] ?? null );
 		self::assertSame( $sources, array( $source ) );

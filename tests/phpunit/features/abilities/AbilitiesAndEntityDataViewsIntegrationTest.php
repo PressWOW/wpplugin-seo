@@ -12,10 +12,6 @@ use PressWOW\SEO\Admin\Entity_DataViews;
 use PressWOW\SEO\Admin\Feature_Manager;
 use PressWOW\SEO\Features\Cornerstone\Feature as Cornerstone_Feature;
 use PressWOW\SEO\Features\Cornerstone\Taxonomies\Cornerstone_Taxonomy;
-use PressWOW\SEO\Language\Language_Detector;
-use PressWOW\SEO\Options\Settings_Repository;
-use PressWOW\SEO\Services\Indexability_Policy;
-use PressWOW\SEO\Services\Title_Resolver;
 
 final class AbilitiesAndEntityDataViewsIntegrationTest extends WP_UnitTestCase {
 
@@ -83,13 +79,39 @@ final class AbilitiesAndEntityDataViewsIntegrationTest extends WP_UnitTestCase {
 		self::assertSame( 'global', $global_idx['scope'] );
 		self::assertTrue( $global_idx['indexable'] );
 
+		$type_idx = $indexability->execute( array( 'post_type' => 'post' ) );
+		self::assertIsArray( $type_idx );
+		self::assertSame( 'post_type', $type_idx['scope'] );
+		self::assertSame( 'post', $type_idx['post_type'] );
+		self::assertTrue( $type_idx['indexable'] );
+
+		$unknown_type = $indexability->execute( array( 'post_type' => 'does_not_exist' ) );
+		self::assertInstanceOf( \WP_Error::class, $unknown_type );
+		self::assertSame( 'pwseo_post_type_not_found', $unknown_type->get_error_code() );
+
 		$missing = $post_seo->execute( array( 'post_id' => 99999999 ) );
 		self::assertInstanceOf( \WP_Error::class, $missing );
 		self::assertSame( 'pwseo_post_not_found', $missing->get_error_code() );
 
+		// Cross-author denial: Author B cannot read Author A's draft or private post.
+		$author_a   = self::factory()->user->create( array( 'role' => 'author' ) );
+		$author_b   = self::factory()->user->create( array( 'role' => 'author' ) );
+		$draft_id   = self::factory()->post->create( array( 'post_author' => $author_a, 'post_status' => 'draft' ) );
+		$private_id = self::factory()->post->create( array( 'post_author' => $author_a, 'post_status' => 'private' ) );
+
+		wp_set_current_user( $author_b );
+		foreach ( array( $draft_id, $private_id ) as $other_post_id ) {
+			self::assertInstanceOf( \WP_Error::class, $post_seo->execute( array( 'post_id' => $other_post_id ) ) );
+			self::assertInstanceOf( \WP_Error::class, $indexability->execute( array( 'post_id' => $other_post_id ) ) );
+		}
+
+		wp_set_current_user( $author_a );
+		self::assertIsArray( $post_seo->execute( array( 'post_id' => $draft_id ) ) );
+
 		wp_set_current_user( $this->subscriber_id );
-		$denied = $post_seo->execute( array( 'post_id' => $post_id ) );
-		self::assertInstanceOf( \WP_Error::class, $denied );
+		self::assertInstanceOf( \WP_Error::class, $post_seo->execute( array( 'post_id' => $post_id ) ) );
+		self::assertInstanceOf( \WP_Error::class, $indexability->execute( array( 'post_id' => $post_id ) ) );
+		self::assertInstanceOf( \WP_Error::class, $indexability->execute( array() ) );
 	}
 
 	public function test_cornerstone_entity_field_rest_field_and_audit_entity_action_register(): void {
@@ -122,13 +144,6 @@ final class AbilitiesAndEntityDataViewsIntegrationTest extends WP_UnitTestCase {
 		self::assertContains( Entity_DataViews::FIELD_CORNERSTONE, array_column( $fields, 'id' ) );
 		self::assertContains( Entity_DataViews::ACTION_AUDIT, array_column( $actions, 'id' ) );
 		self::assertContains( Entity_DataViews::SCRIPT_MODULE_AUDIT, array_column( $modules, 'id' ) );
-
-		$registrar = new Abilities_Registrar(
-			Settings_Repository::shared(),
-			new Title_Resolver( ( new Language_Detector() )->detect() ),
-			new Indexability_Policy( Settings_Repository::shared() )
-		);
-		self::assertInstanceOf( Abilities_Registrar::class, $registrar );
 	}
 
 	public function test_get_post_seo_ability_routes_nofollow_through_indexability_policy(): void {

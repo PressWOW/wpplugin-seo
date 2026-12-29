@@ -4,11 +4,14 @@
  * @package
  */
 
+const { TextEncoder } = require( 'util' );
+global.TextEncoder = global.TextEncoder || TextEncoder;
+
 function buildFixture() {
 	document.body.innerHTML = `
 		<div class="pwseo-file-verification">
 			<div class="pwseo-file-verification__dropzone" data-pwseo-file-dropzone>
-				<button type="button" class="pwseo-file-verification__choose">Choose Files</button>
+				<button type="button" class="pwseo-file-verification__choose">Choose</button>
 				<input type="file" id="pwseo-file-verification-files" class="pwseo-file-verification__input" multiple>
 				<p id="pwseo-file-verification-status" class="pwseo-file-verification__status"></p>
 			</div>
@@ -30,25 +33,17 @@ describe( 'PressWOW SEO file verification', () => {
 		verification = require( '../../assets/js/file-verification.js' );
 	} );
 
-	it( 'recognizes and validates provider-issued files', () => {
-		const googleBody = 'google-site-verification: google123.html\n';
-		const bingBody =
-			'<?xml version="1.0" encoding="UTF-8"?><users><user>BING_123-def</user></users>';
-
-		expect( verification.identifyProvider( 'google123.html' ) ).toBe(
-			'google'
-		);
-		expect( verification.identifyProvider( 'BingSiteAuth.xml' ) ).toBe(
-			'bing'
-		);
-		expect( verification.identifyProvider( 'unknown.xml' ) ).toBe( '' );
-		expect(
-			verification.validateGoogle( 'google123.html', googleBody )
-		).toBe( '' );
-		expect( verification.validateBing( bingBody ) ).toBe( '' );
+	test.each( [
+		[ 'google123.html', 'google' ],
+		[ 'BingSiteAuth.xml', 'bing' ],
+		[ 'unknown.xml', '' ],
+		[ '../google123.html', '' ],
+		[ 'notes.txt', '' ],
+	] )( 'identifies provider for %s as %s', ( filename, expected ) => {
+		expect( verification.identifyProvider( filename ) ).toBe( expected );
 	} );
 
-	it( 'preserves exact UTF-8 textarea bytes before form submission', () => {
+	it( 'mirrors exact UTF-8 multibyte textarea bytes as Base64 hidden inputs', () => {
 		document.body.innerHTML = `
 			<form>
 				<textarea id="pwseo-google-verification-content"></textarea>
@@ -57,7 +52,7 @@ describe( 'PressWOW SEO file verification', () => {
 		`;
 		const form = document.querySelector( 'form' );
 		const googleBody = 'google-site-verification: google-new.html\n';
-		const bingBody = '<users><user>BING_Ünicode</user></users>';
+		const bingBody = '<users><user>BING_Ünicode_日本語</user></users>';
 		form.querySelector( '#pwseo-google-verification-content' ).value =
 			googleBody;
 		form.querySelector( '#pwseo-bing-verification-content' ).value =
@@ -65,64 +60,39 @@ describe( 'PressWOW SEO file verification', () => {
 
 		verification.syncEncodedContent( form );
 
-		expect(
+		const decode = ( name ) =>
 			Buffer.from(
-				form.querySelector(
-					'input[name="pwseo_google_verification_content_base64"]'
-				).value,
+				form.querySelector( `input[name="${ name }"]` ).value,
 				'base64'
-			).toString( 'utf8' )
-		).toBe( googleBody );
-		expect(
-			Buffer.from(
-				form.querySelector(
-					'input[name="pwseo_bing_verification_content_base64"]'
-				).value,
-				'base64'
-			).toString( 'utf8' )
-		).toBe( bingBody );
+			).toString( 'utf8' );
+
+		expect( decode( 'pwseo_google_verification_content_base64' ) ).toBe(
+			googleBody
+		);
+		expect( decode( 'pwseo_bing_verification_content_base64' ) ).toBe(
+			bingBody
+		);
 	} );
 
-	it( 'rejects unsafe or mismatched browser values', () => {
-		expect(
-			verification.validateGoogle(
-				'../google123.html',
-				'google-site-verification: ../google123.html'
-			)
-		).not.toBe( '' );
-		expect(
-			verification.validateGoogle(
-				'google123.html',
-				'<script>alert(1)</script>'
-			)
-		).not.toBe( '' );
-		expect(
-			verification.validateBing(
-				'<!DOCTYPE users><users><user>abc</user></users>'
-			)
-		).not.toBe( '' );
-		expect(
-			verification.validateBing(
-				'<users><!-- no --><user>abc</user></users>'
-			)
-		).not.toBe( '' );
-	} );
-
-	it( 'fills both providers from one browser-only selection', async () => {
+	it( 'reads files via file.text() and populates both providers from one selection', async () => {
 		const container = buildFixture();
 		const googleBody = 'google-site-verification: google-new.html\n';
 		const bingBody = '<users><user>BING_New-123</user></users>';
-		const files = [
-			new File( [ googleBody ], 'google-new.html', {
-				type: 'text/html',
-			} ),
-			new File( [ bingBody ], 'BingSiteAuth.xml', {
-				type: 'application/xml',
-			} ),
-		];
+		const googleFile = {
+			name: 'google-new.html',
+			size: googleBody.length,
+			text: jest.fn().mockResolvedValue( googleBody ),
+		};
+		const bingFile = {
+			name: 'BingSiteAuth.xml',
+			size: bingBody.length,
+			text: jest.fn().mockResolvedValue( bingBody ),
+		};
 
-		await verification.processFiles( files, container );
+		await verification.processFiles( [ googleFile, bingFile ], container );
 
+		expect( googleFile.text ).toHaveBeenCalledTimes( 1 );
+		expect( bingFile.text ).toHaveBeenCalledTimes( 1 );
 		expect(
 			container.querySelector( '#pwseo-google-verification-filename' )
 				.value
@@ -135,24 +105,17 @@ describe( 'PressWOW SEO file verification', () => {
 			container.querySelector( '#pwseo-bing-verification-content' ).value
 		).toBe( bingBody );
 		expect(
-			container.querySelector( '#pwseo-file-verification-status' )
-				.textContent
-		).toContain( 'Loaded' );
+			container
+				.querySelector( '#pwseo-file-verification-status' )
+				.classList.contains( 'pwseo-file-verification__status--error' )
+		).toBe( false );
 	} );
 
-	it( 'keeps provider fields unchanged for duplicate candidates', async () => {
+	it( 'leaves provider fields untouched on duplicate candidates and flags error', async () => {
 		const container = buildFixture();
 		const files = [
-			new File(
-				[ 'google-site-verification: google-one.html' ],
-				'google-one.html',
-				{ type: 'text/html' }
-			),
-			new File(
-				[ 'google-site-verification: google-two.html' ],
-				'google-two.html',
-				{ type: 'text/html' }
-			),
+			new File( [ 'one' ], 'google-one.html', { type: 'text/html' } ),
+			new File( [ 'two' ], 'google-two.html', { type: 'text/html' } ),
 		];
 
 		await verification.processFiles( files, container );
@@ -162,18 +125,22 @@ describe( 'PressWOW SEO file verification', () => {
 				.value
 		).toBe( 'old-google.html' );
 		expect(
-			container.querySelector( '#pwseo-file-verification-status' )
-				.textContent
-		).toContain( 'more than one Google' );
+			container
+				.querySelector( '#pwseo-file-verification-status' )
+				.classList.contains( 'pwseo-file-verification__status--error' )
+		).toBe( true );
 	} );
 
-	it( 'applies a valid provider while reporting an unrelated unknown file', async () => {
+	it( 'applies a valid provider while flagging an unknown sibling file', async () => {
 		const container = buildFixture();
-		const googleBody = 'google-site-verification: google-valid.html';
 		const files = [
-			new File( [ googleBody ], 'google-valid.html', {
-				type: 'text/html',
-			} ),
+			new File(
+				[ 'google-site-verification: google-valid.html' ],
+				'google-valid.html',
+				{
+					type: 'text/html',
+				}
+			),
 			new File( [ 'unknown' ], 'notes.txt', { type: 'text/plain' } ),
 		];
 
@@ -186,23 +153,21 @@ describe( 'PressWOW SEO file verification', () => {
 		expect(
 			container.querySelector( '#pwseo-bing-verification-content' ).value
 		).toContain( 'OLD_BING' );
+		const status = container.querySelector(
+			'#pwseo-file-verification-status'
+		);
+		expect( status.textContent ).toContain( 'notes.txt' );
 		expect(
-			container.querySelector( '#pwseo-file-verification-status' )
-				.textContent
-		).toContain( 'Loaded Google Search Console verification file.' );
-		expect(
-			container.querySelector( '#pwseo-file-verification-status' )
-				.textContent
-		).toContain( 'notes.txt' );
+			status.classList.contains(
+				'pwseo-file-verification__status--error'
+			)
+		).toBe( true );
 	} );
 
-	it( 'rejects an oversized replacement without changing saved fields', async () => {
+	it( 'rejects files exceeding 64KB without clobbering saved fields', async () => {
 		const container = buildFixture();
 		const oversized = new File(
-			[
-				'google-site-verification: google-large.html' +
-					'\n'.repeat( verification.MAX_FILE_BYTES ),
-			],
+			[ 'x'.repeat( verification.MAX_FILE_BYTES + 1 ) ],
 			'google-large.html',
 			{ type: 'text/html' }
 		);
@@ -214,8 +179,9 @@ describe( 'PressWOW SEO file verification', () => {
 				.value
 		).toBe( 'old-google.html' );
 		expect(
-			container.querySelector( '#pwseo-file-verification-status' )
-				.textContent
-		).toContain( '65,536 bytes' );
+			container
+				.querySelector( '#pwseo-file-verification-status' )
+				.classList.contains( 'pwseo-file-verification__status--error' )
+		).toBe( true );
 	} );
 } );

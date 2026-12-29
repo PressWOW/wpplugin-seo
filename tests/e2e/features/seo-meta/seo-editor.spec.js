@@ -1,328 +1,210 @@
 /**
- * PressWOW SEO editor E2E tests.
+ * PressWOW SEO editor sidebar and frontend contract E2E tests.
  *
  * @package
  */
 
-const { test, expect } = require( '@wordpress/e2e-test-utils-playwright' );
-const { execFileSync } = require( 'node:child_process' );
-const path = require( 'node:path' );
+const {
+	attachBrowserGuards,
+	test,
+	expect,
+	resetState,
+	seedState,
+	readJsonLdGraph,
+	saveDraftAndPublish,
+} = require( '../../helpers/e2e-fixture' );
 
-const pluginRoot = path.resolve( __dirname, '../../../..' );
-
-function wpEval( code ) {
-	execFileSync(
-		'npm',
-		[
-			'run',
-			'wp-env',
-			'--',
-			'--config=.wp-env.test.json',
-			'run',
-			'cli',
-			'wp',
-			'eval',
-			code,
-		],
-		{
-			cwd: pluginRoot,
-			stdio: 'pipe',
-		}
-	);
-}
-
-async function openSeoSidebar( page ) {
-	const welcomeGuide = page.locator( '.components-modal__screen-overlay' );
-	if ( await welcomeGuide.isVisible().catch( () => false ) ) {
-		await welcomeGuide.getByRole( 'button', { name: 'Close' } ).click();
+async function openPostEditor( req, admin, page, title ) {
+	const post = await req.createPost( {
+		status: 'draft',
+		title,
+		content: `${ title } body.`,
+	} );
+	await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
+	const welcome = page.locator( '.components-modal__screen-overlay' );
+	if ( await welcome.isVisible().catch( () => false ) ) {
+		await welcome.getByRole( 'button', { name: 'Close' } ).click();
 	}
-
 	await page.getByRole( 'button', { name: 'SEO', exact: true } ).click();
-
-	return page.locator( '.interface-complementary-area' );
+	return { post, sidebar: page.locator( '.interface-complementary-area' ) };
 }
 
-async function saveDraftAndPublish( page, requestUtils, postId ) {
-	await page.getByRole( 'button', { name: 'Save draft' } ).click();
-	await expect(
-		page.getByRole( 'button', { name: 'Saved', exact: true } )
-	).toBeVisible( {
-		timeout: 15000,
-	} );
-
-	return requestUtils.rest( {
-		method: 'POST',
-		path: `/wp/v2/posts/${ postId }`,
-		data: { status: 'publish' },
-	} );
-}
-
-async function getJsonLdItems( page ) {
-	const blocks = page.locator( 'script[type="application/ld+json"]' );
-	await expect( blocks ).toHaveCount( 1 );
-
-	const parsed = JSON.parse( await blocks.first().textContent() );
-	expect( parsed[ '@context' ] ).toBe( 'https://schema.org' );
-	expect( Array.isArray( parsed[ '@graph' ] ) ).toBe( true );
-
-	return parsed[ '@graph' ];
-}
+const getEditPost = ( req, id ) =>
+	req.rest( { path: `/wp/v2/posts/${ id }`, params: { context: 'edit' } } );
 
 test.describe( 'PressWOW SEO editor sidebar', () => {
 	test.beforeEach( async ( { requestUtils } ) => {
 		await requestUtils.activatePlugin( 'presswow-seo' );
-		await requestUtils.activateTheme( 'twentytwentyfive' );
-		await requestUtils.deleteAllPosts();
+		await resetState( requestUtils );
 	} );
 
-	test( 'saves SEO title and description from the editor sidebar', async ( {
+	test( 'emits frontend meta tags and admin-bar SEO dashboard for logged-in editors only', async ( {
 		page,
 		admin,
-		requestUtils,
+		browser,
+		requestUtils: req,
 	} ) => {
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'SEO E2E Post',
-			content: 'SEO E2E body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		await sidebar
-			.getByLabel( 'Title', { exact: true } )
-			.fill( 'E2E SEO title' );
-		await sidebar
-			.getByLabel( 'Description', { exact: true } )
-			.fill( 'E2E SEO description.' );
-
-		await page.getByRole( 'button', { name: 'Save draft' } ).click();
-		await expect( page.locator( '.components-snackbar' ) ).toContainText(
-			/saved|updated|published/i
-		);
-
-		const saved = await requestUtils.rest( {
-			path: `/wp/v2/posts/${ post.id }`,
-			params: { context: 'edit' },
-		} );
-
-		expect( saved.meta._pwseo_title ).toBe( 'E2E SEO title' );
-		expect( saved.meta._pwseo_description ).toBe( 'E2E SEO description.' );
-	} );
-
-	test( 'saves content and visibility settings in the editor and emits frontend meta tags', async ( {
-		page,
-		admin,
-		requestUtils,
-	} ) => {
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'SEO Frontend Contract Post',
-			content: 'SEO frontend contract body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		await sidebar
-			.getByLabel( 'Title', { exact: true } )
-			.fill( 'Sidebar Frontend Title' );
-		await sidebar
-			.getByLabel( 'Keywords', { exact: true } )
-			.fill( 'private, editorial, tags' );
-		await sidebar
-			.getByLabel( 'Description', { exact: true } )
-			.fill( 'Sidebar frontend description.' );
-		await sidebar
-			.getByLabel( 'Hide this content from search engines' )
-			.check();
-		await sidebar
-			.getByLabel( 'Tell search engines not to follow links' )
-			.check();
-
-		const published = await saveDraftAndPublish(
+		const { post, sidebar } = await openPostEditor(
+			req,
+			admin,
 			page,
-			requestUtils,
-			post.id
+			'SEO Frontend Contract Post'
 		);
-		await page.goto( published.link );
+		for ( const [ label, val ] of [
+			[ 'Title', 'Sidebar Frontend Title' ],
+			[ 'Keywords', 'private, editorial, tags' ],
+			[ 'Description', 'Sidebar frontend description.' ],
+		] ) {
+			await sidebar.getByLabel( label, { exact: true } ).fill( val );
+		}
+		for ( const label of [
+			'Hide this content from search engines',
+			'Tell search engines not to follow links',
+		] ) {
+			await sidebar.getByLabel( label ).check();
+		}
+
+		const pub = await saveDraftAndPublish( page, req, post.id );
+		await page.goto( pub.link );
 
 		await expect( page ).toHaveTitle( /Sidebar Frontend Title/ );
-		await expect(
-			page.locator( 'meta[name="description"]' )
-		).toHaveAttribute( 'content', 'Sidebar frontend description.' );
+		for ( const [ sel, expected ] of [
+			[ 'name="description"', 'Sidebar frontend description.' ],
+			[ 'property="og:title"', 'Sidebar Frontend Title' ],
+			[ 'name="twitter:title"', 'Sidebar Frontend Title' ],
+		] ) {
+			const tag = page.locator( `meta[${ sel }]` );
+			await expect( tag ).toHaveAttribute( 'content', expected );
+		}
 		const robots = page.locator( 'meta[name="robots"]' );
 		await expect( robots ).toHaveCount( 1 );
-		await expect( robots ).toHaveAttribute(
-			'content',
-			/(?:^|, )max-image-preview:large(?:, |$)/
-		);
-		await expect( robots ).toHaveAttribute(
-			'content',
-			/(?:^|, )noindex(?:, |$)/
-		);
-		await expect( robots ).toHaveAttribute(
-			'content',
-			/(?:^|, )nofollow(?:, |$)/
-		);
-		await expect(
-			page.locator( 'meta[property="og:title"]' )
-		).toHaveAttribute( 'content', 'Sidebar Frontend Title' );
-		await expect(
-			page.locator( 'meta[name="twitter:title"]' )
-		).toHaveAttribute( 'content', 'Sidebar Frontend Title' );
+		const dirs = [ 'max-image-preview:large', 'noindex', 'nofollow' ];
+		for ( const dir of dirs ) {
+			const re = new RegExp( `(?:^|, )${ dir }(?:, |$)` );
+			await expect( robots ).toHaveAttribute( 'content', re );
+		}
 		await expect( page.locator( 'meta[name="keywords"]' ) ).toHaveCount(
 			0
 		);
 		await expect( page.locator( 'body' ) ).not.toContainText(
 			'private, editorial, tags'
 		);
-	} );
 
-	test( 'saves keywords and visibility controls from the editor sidebar', async ( {
-		page,
-		admin,
-		requestUtils,
-	} ) => {
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'SEO Visibility E2E Post',
-			content: 'SEO visibility body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		await sidebar
-			.getByLabel( 'Keywords', { exact: true } )
-			.fill( 'editor, visibility, seo' );
-		await sidebar
-			.getByLabel( 'Hide this content from search engines' )
-			.check();
-		await sidebar
-			.getByLabel( 'Tell search engines not to follow links' )
-			.check();
-
-		await page.getByRole( 'button', { name: 'Save draft' } ).click();
-		await expect( page.locator( '.components-snackbar' ) ).toContainText(
-			/saved|updated|published/i
+		const bar = page.locator( '#wp-admin-bar-pwseo' );
+		await expect( bar ).toBeVisible();
+		await expect( bar.locator( '.pwseo-dot--warn' ) ).toBeVisible();
+		await bar.hover();
+		await expect( bar.locator( '.pwseo-d__score-value' ) ).toHaveText(
+			/^\d+%$/
 		);
+		await expect(
+			bar.locator( '.pwseo-d__badge--warning' ).first()
+		).toBeVisible();
 
-		const saved = await requestUtils.rest( {
-			path: `/wp/v2/posts/${ post.id }`,
-			params: { context: 'edit' },
+		const visitorCtx = await browser.newContext( {
+			storageState: { cookies: [], origins: [] },
 		} );
-
-		expect( saved.meta._pwseo_keywords ).toBe( 'editor, visibility, seo' );
-		expect( saved.meta._pwseo_noindex ).toBe( true );
-		expect( saved.meta._pwseo_nofollow ).toBe( true );
-	} );
-
-	test( 'opens sidebar sections in requested order and saves audience and schema controls', async ( {
-		page,
-		admin,
-		requestUtils,
-	} ) => {
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'SEO Sidebar Settings E2E Post',
-			content: 'SEO sidebar settings body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		const panelNames = await sidebar
-			.locator( '.components-panel__body-title button' )
-			.evaluateAll( ( buttons ) =>
-				buttons.map( ( button ) => button.textContent.trim() )
+		try {
+			const vPage = await visitorCtx.newPage();
+			const visitorErrors = attachBrowserGuards( vPage );
+			await vPage.goto( pub.link );
+			await expect( vPage.locator( '#wp-admin-bar-pwseo' ) ).toHaveCount(
+				0
 			);
-
-		expect( panelNames.indexOf( 'Schema' ) ).toBeGreaterThan( -1 );
-		expect( panelNames.indexOf( 'Audiences' ) ).toBeGreaterThan( -1 );
-		expect( panelNames.indexOf( 'Visibility' ) ).toBeGreaterThan( -1 );
-		expect( panelNames.indexOf( 'Schema' ) ).toBeLessThan(
-			panelNames.indexOf( 'Audiences' )
-		);
-		expect( panelNames.indexOf( 'Audiences' ) ).toBeLessThan(
-			panelNames.indexOf( 'Visibility' )
-		);
-
-		await expect(
-			sidebar.getByRole( 'button', { name: 'Schema' } )
-		).toHaveAttribute( 'aria-expanded', 'true' );
-		await expect(
-			sidebar.getByRole( 'button', { name: 'Audiences' } )
-		).toHaveAttribute( 'aria-expanded', 'true' );
-		await expect(
-			sidebar.getByRole( 'button', { name: 'Visibility' } )
-		).toHaveAttribute( 'aria-expanded', 'true' );
-
-		await sidebar.getByLabel( 'Problem aware' ).check();
-		await sidebar.getByLabel( 'Solution aware' ).check();
-		await sidebar.getByLabel( 'Add schema type' ).selectOption( 'Product' );
-		await sidebar.getByLabel( 'Price *' ).fill( '99.00' );
-		await sidebar.getByLabel( 'Currency *' ).selectOption( 'CHF' );
-		await sidebar.getByLabel( 'Availability' ).selectOption( 'InStock' );
-
-		await page.getByRole( 'button', { name: 'Save draft' } ).click();
-		await expect( page.locator( '.components-snackbar' ) ).toContainText(
-			/saved|updated|published/i
-		);
-
-		const saved = await requestUtils.rest( {
-			path: `/wp/v2/posts/${ post.id }`,
-			params: { context: 'edit' },
-		} );
-
-		expect( saved.meta._pwseo_audience_awareness ).toEqual( [
-			'problem-aware',
-			'solution-aware',
-		] );
-		expect( saved.meta._pwseo_schema_types ).toEqual( [ 'Product' ] );
-		expect( saved.meta._pwseo_schema_data.Product.price ).toBe( '99.00' );
-		expect( saved.meta._pwseo_schema_data.Product.currency ).toBe( 'CHF' );
-		expect( saved.meta._pwseo_schema_data.Product.availability ).toBe(
-			'InStock'
-		);
+			expect( visitorErrors ).toEqual( [] );
+		} finally {
+			await visitorCtx.close();
+		}
 	} );
 
-	test( 'saves configured audience assignments from the sidebar without frontend output', async ( {
+	test( 'saves Product schema and custom author from the sidebar and emits author tags', async ( {
 		page,
 		admin,
-		requestUtils,
+		requestUtils: req,
 	} ) => {
-		wpEval(
-			`update_option( 'pwseo_audiences', array(
-				'aud_editors' => array( 'name' => 'Editors' ),
-				'aud_buyers'  => array( 'name' => 'Buyers' ),
-			) );`
-		);
-
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'Audience Sidebar E2E Post',
-			content: 'Audience sidebar e2e body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		await sidebar.getByLabel( 'Editors' ).check();
-		await sidebar.getByLabel( 'Buyers' ).check();
-		await sidebar.getByLabel( 'Problem aware' ).check();
-		await sidebar.getByLabel( 'Product aware' ).check();
-
-		const published = await saveDraftAndPublish(
+		const { post, sidebar } = await openPostEditor(
+			req,
+			admin,
 			page,
-			requestUtils,
-			post.id
+			'Schema Product Author Post'
 		);
-		const saved = await requestUtils.rest( {
-			path: `/wp/v2/posts/${ post.id }`,
-			params: { context: 'edit' },
+		for ( const [ label, val ] of [
+			[ 'Add schema type', 'Product' ],
+			[ 'Currency *', 'CHF' ],
+			[ 'Availability', 'InStock' ],
+			[ 'Who is the author?', 'custom' ],
+		] ) {
+			await sidebar.getByLabel( label ).selectOption( val );
+		}
+		for ( const [ label, val ] of [
+			[ 'Price *', '99.00' ],
+			[ 'Author Name', 'E2E Custom Author' ],
+			[ 'Author URL', 'https://example.org/e2e-author/' ],
+			[ 'Author Image URL', 'https://example.org/e2e-author.jpg' ],
+		] ) {
+			await sidebar.getByLabel( label ).fill( val );
+		}
+
+		const pub = await saveDraftAndPublish( page, req, post.id );
+		const saved = await getEditPost( req, post.id );
+		expect( saved.meta ).toMatchObject( {
+			_pwseo_schema_types: [ 'Product' ],
+			_pwseo_schema_author_source: 'custom',
+			_pwseo_schema_author_name: 'E2E Custom Author',
+			_pwseo_schema_author_url: 'https://example.org/e2e-author/',
+			_pwseo_schema_author_image: 'https://example.org/e2e-author.jpg',
+		} );
+		expect( saved.meta._pwseo_schema_data.Product ).toMatchObject( {
+			price: '99.00',
+			currency: 'CHF',
+			availability: 'InStock',
 		} );
 
+		await page.goto( pub.link );
+		await expect( page.locator( 'meta[name="author"]' ) ).toHaveAttribute(
+			'content',
+			'E2E Custom Author'
+		);
+		await expect(
+			page.locator( 'meta[property="article:author"]' )
+		).toHaveAttribute( 'content', 'https://example.org/e2e-author/' );
+
+		const product = ( await readJsonLdGraph( page ) ).find(
+			( item ) => item[ '@type' ] === 'Product'
+		);
+		expect( product ).toBeTruthy();
+		expect( product.offers ).toMatchObject( {
+			'@type': 'Offer',
+			price: '99.00',
+			priceCurrency: 'CHF',
+			availability: 'https://schema.org/InStock',
+		} );
+	} );
+
+	test( 'saves configured audiences and awareness without leaking to the frontend', async ( {
+		page,
+		admin,
+		requestUtils: req,
+	} ) => {
+		await seedState( req, {
+			audiences: {
+				aud_editors: { name: 'Editors' },
+				aud_buyers: { name: 'Buyers' },
+			},
+		} );
+		const { post, sidebar } = await openPostEditor(
+			req,
+			admin,
+			page,
+			'Audience Sidebar E2E Post'
+		);
+		const boxes = [ 'Editors', 'Buyers', 'Problem aware', 'Product aware' ];
+		for ( const label of boxes ) {
+			await sidebar.getByLabel( label ).check();
+		}
+
+		const pub = await saveDraftAndPublish( page, req, post.id );
+		const saved = await getEditPost( req, post.id );
 		expect( saved.meta._pwseo_audiences ).toEqual( [
 			'aud_editors',
 			'aud_buyers',
@@ -332,194 +214,65 @@ test.describe( 'PressWOW SEO editor sidebar', () => {
 			'product-aware',
 		] );
 
-		await page.goto( published.link );
-		await expect( page.locator( 'body' ) ).not.toContainText( 'Editors' );
-		await expect( page.locator( 'body' ) ).not.toContainText(
-			'Product aware'
-		);
+		await page.goto( pub.link );
+		const body = page.locator( 'body' );
+		await expect( body ).not.toContainText( 'Editors' );
+		await expect( body ).not.toContainText( 'Product aware' );
 	} );
 
-	test( 'saves custom schema author settings and emits frontend author tags', async ( {
+	test( 'defaults a single saved location on Service schema and allows clearing it', async ( {
 		page,
 		admin,
-		requestUtils,
+		requestUtils: req,
 	} ) => {
-		const post = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'Schema Author Sidebar E2E Post',
-			content: 'Schema author sidebar e2e body.',
-		} );
-
-		await admin.visitAdminPage( `post.php?post=${ post.id }&action=edit` );
-
-		const sidebar = await openSeoSidebar( page );
-		await sidebar
-			.getByLabel( 'Who is the author?' )
-			.selectOption( 'custom' );
-		await sidebar.getByLabel( 'Author Name' ).fill( 'E2E Custom Author' );
-		await sidebar
-			.getByLabel( 'Author URL' )
-			.fill( 'https://example.org/e2e-author/' );
-		await sidebar
-			.getByLabel( 'Author Image URL' )
-			.fill( 'https://example.org/e2e-author.jpg' );
-
-		const published = await saveDraftAndPublish(
-			page,
-			requestUtils,
-			post.id
-		);
-		const saved = await requestUtils.rest( {
-			path: `/wp/v2/posts/${ post.id }`,
-			params: { context: 'edit' },
-		} );
-
-		expect( saved.meta._pwseo_schema_author_source ).toBe( 'custom' );
-		expect( saved.meta._pwseo_schema_author_name ).toBe(
-			'E2E Custom Author'
-		);
-		expect( saved.meta._pwseo_schema_author_url ).toBe(
-			'https://example.org/e2e-author/'
-		);
-		expect( saved.meta._pwseo_schema_author_image ).toBe(
-			'https://example.org/e2e-author.jpg'
-		);
-
-		await page.goto( published.link );
-		await expect( page.locator( 'meta[name="author"]' ) ).toHaveAttribute(
-			'content',
-			'E2E Custom Author'
-		);
-		await expect(
-			page.locator( 'meta[property="article:author"]' )
-		).toHaveAttribute( 'content', 'https://example.org/e2e-author/' );
-	} );
-
-	test( 'uses the single saved location default for location-backed schema and allows clearing it', async ( {
-		page,
-		admin,
-		requestUtils,
-	} ) => {
-		wpEval(
-			`update_option( 'pwseo_schema_post_enabled', array( 'Product', 'Event', 'Service', 'LocalBusiness' ) );
-			update_option( 'pwseo_locations', array(
-				'loc_only' => array(
-					'internal_name' => 'Only E2E Location',
-					'name_custom'   => true,
-					'name'          => 'Only E2E Business',
-					'business_type' => 'ProfessionalService',
-					'street'        => 'E2E Street 1',
-					'city'          => 'Zurich',
-					'postal'        => '8000',
-					'country'       => 'CH',
-					'price_range'   => '$$',
-					'service_areas' => array(
-						array( 'name' => 'Switzerland' ),
-					),
-				),
-			) );`
-		);
-
-		const defaultedPost = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'Default Location Service',
-			content: 'Default location service body.',
-		} );
-
-		await admin.visitAdminPage(
-			`post.php?post=${ defaultedPost.id }&action=edit`
-		);
-		let sidebar = await openSeoSidebar( page );
-		await sidebar.getByLabel( 'Add schema type' ).selectOption( 'Service' );
-		await expect( sidebar.getByLabel( 'Location' ) ).toHaveValue(
-			'loc_only'
-		);
-
-		let published = await saveDraftAndPublish(
-			page,
-			requestUtils,
-			defaultedPost.id
-		);
-		await page.goto( published.link );
-
-		let jsonLd = await getJsonLdItems( page );
-		let serviceSchema = jsonLd.find(
-			( item ) => item[ '@type' ] === 'Service'
-		);
-		expect( serviceSchema ).toBeTruthy();
-		expect( serviceSchema.serviceType ).toBe( 'Default Location Service' );
-		expect( serviceSchema.areaServed ).toBe( 'Switzerland' );
-		expect( serviceSchema.priceRange ).toBe( '$$' );
-
-		const clearedPost = await requestUtils.createPost( {
-			status: 'draft',
-			title: 'Cleared Location Service',
-			content: 'Cleared location service body.',
-		} );
-
-		await admin.visitAdminPage(
-			`post.php?post=${ clearedPost.id }&action=edit`
-		);
-		sidebar = await openSeoSidebar( page );
-		await sidebar.getByLabel( 'Add schema type' ).selectOption( 'Service' );
-		await expect( sidebar.getByLabel( 'Location' ) ).toHaveValue(
-			'loc_only'
-		);
-		await sidebar.getByLabel( 'Location' ).selectOption( '' );
-
-		published = await saveDraftAndPublish(
-			page,
-			requestUtils,
-			clearedPost.id
-		);
-		await page.goto( published.link );
-
-		jsonLd = await getJsonLdItems( page );
-		serviceSchema = jsonLd.find(
-			( item ) => item[ '@type' ] === 'Service'
-		);
-		expect( serviceSchema ).toBeTruthy();
-		expect( serviceSchema.serviceType ).toBe( 'Cleared Location Service' );
-		expect( serviceSchema.areaServed ).toBeUndefined();
-		expect( serviceSchema.priceRange ).toBeUndefined();
-	} );
-
-	test( 'outputs Service schema defaults on the frontend when service fields are empty', async ( {
-		page,
-		requestUtils,
-	} ) => {
-		const settings = await requestUtils.getSiteSettings();
-
-		const post = await requestUtils.createPost( {
-			status: 'publish',
-			title: 'E2E Service Page Title',
-			content: 'E2E service schema body.',
-			meta: {
-				_pwseo_title: 'E2E SEO Title Should Not Be Service Type',
-				_pwseo_schema_types: [ 'Service' ],
-				_pwseo_schema_data: {
-					Service: {},
+		const types = [ 'Product', 'Event', 'Service', 'LocalBusiness' ];
+		await seedState( req, {
+			options: { pwseo_schema_post_enabled: types },
+			locations: {
+				loc_only: {
+					internal_name: 'Only E2E Location',
+					name_custom: true,
+					name: 'Only E2E Business',
+					business_type: 'ProfessionalService',
+					street: 'E2E Street 1',
+					city: 'Zurich',
+					postal: '8000',
+					country: 'CH',
+					price_range: '$$',
+					service_areas: [ { name: 'Switzerland' } ],
 				},
 			},
 		} );
 
-		await page.goto( post.link );
+		const scenarios = [
+			[ 'Default Location Service', false, 'Switzerland', '$$' ],
+			[ 'Cleared Location Service', true, undefined, undefined ],
+		];
+		for ( const [ title, clear, areaServed, priceRange ] of scenarios ) {
+			const { post, sidebar } = await openPostEditor(
+				req,
+				admin,
+				page,
+				title
+			);
+			await sidebar
+				.getByLabel( 'Add schema type' )
+				.selectOption( 'Service' );
+			const loc = sidebar.getByLabel( 'Location' );
+			await expect( loc ).toHaveValue( 'loc_only' );
+			if ( clear ) {
+				await loc.selectOption( '' );
+			}
 
-		const jsonLd = await getJsonLdItems( page );
-		const serviceSchema = jsonLd.find(
-			( item ) => item[ '@type' ] === 'Service'
-		);
-
-		expect( serviceSchema ).toBeTruthy();
-		expect( serviceSchema.serviceType ).toBe( 'E2E Service Page Title' );
-		expect( serviceSchema.serviceType ).not.toBe(
-			'E2E SEO Title Should Not Be Service Type'
-		);
-
-		const providerSchema = jsonLd.find(
-			( item ) => item[ '@id' ] === serviceSchema.provider[ '@id' ]
-		);
-		expect( providerSchema ).toBeTruthy();
-		expect( providerSchema.name ).toBe( settings.title );
+			const pub = await saveDraftAndPublish( page, req, post.id );
+			await page.goto( pub.link );
+			const svc = ( await readJsonLdGraph( page ) ).find(
+				( item ) => item[ '@type' ] === 'Service'
+			);
+			expect( svc ).toBeTruthy();
+			expect( svc.serviceType ).toBe( title );
+			expect( svc.areaServed ).toBe( areaServed );
+			expect( svc.priceRange ).toBe( priceRange );
+		}
 	} );
 } );

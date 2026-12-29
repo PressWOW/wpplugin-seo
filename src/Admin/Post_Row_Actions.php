@@ -10,72 +10,43 @@ declare( strict_types=1 );
 namespace PressWOW\SEO\Admin;
 
 /**
- * Registers a row action link on all public post type list tables
- * that opens the SEO Audit page for that post's permalink.
+ * Registers a row action link on viewable post list tables opening Tools > SEO Audit.
  */
 class Post_Row_Actions {
 
-	/**
-	 * Audit page menu slug.
-	 */
 	private const AUDIT_SLUG = 'pwseo-audit';
 
-	/**
-	 * Register WordPress hooks.
-	 *
-	 * @return void
-	 */
+	private ?string $base_url = null;
+	private ?string $label    = null;
+
 	public function register_hooks(): void {
 		add_action( 'admin_init', array( $this, 'attach_row_action_filters' ) );
 	}
 
-	/**
-	 * Attach row_actions filters for every public post type.
-	 *
-	 * @return void
-	 */
 	public function attach_row_action_filters(): void {
-		$post_types = get_post_types( array( 'public' => true ), 'names' );
-
-		foreach ( $post_types as $post_type ) {
-			$filter = 'page' === $post_type ? 'page_row_actions' : 'post_row_actions';
-			add_filter( $filter, array( $this, 'add_audit_link' ), 10, 2 );
+		if ( ! current_user_can( 'edit_posts' ) ) {
+			return;
 		}
+
+		add_filter( 'post_row_actions', array( $this, 'add_audit_link' ), 10, 2 );
+		add_filter( 'page_row_actions', array( $this, 'add_audit_link' ), 10, 2 );
 	}
 
-	/**
-	 * Append the "SEO Audit" link to row actions.
-	 *
-	 * @param mixed $actions Existing row actions.
-	 * @param mixed $post    Current post object.
-	 * @return array<string, string>
-	 */
+	/** @return array<string, string> */
 	public function add_audit_link( mixed $actions, mixed $post ): array {
 		$actions = is_array( $actions ) ? $actions : array();
-
-		if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status ) {
+		if ( ! $post instanceof \WP_Post || 'publish' !== $post->post_status || ! current_user_can( 'edit_posts' ) || ! is_post_type_viewable( $post->post_type ) ) {
 			return $actions;
 		}
 
 		$permalink = get_permalink( $post );
-
-		if ( ! $permalink ) {
+		if ( ! is_string( $permalink ) || '' === $permalink ) {
 			return $actions;
 		}
 
-		$audit_url = add_query_arg(
-			array(
-				'page' => self::AUDIT_SLUG,
-				'url'  => rawurlencode( $permalink ),
-			),
-			admin_url( 'tools.php' )
-		);
-
-		$actions['pwseo_audit'] = sprintf(
-			'<a href="%s">%s</a>',
-			esc_url( $audit_url ),
-			esc_html__( 'SEO Audit', 'presswow-seo' )
-		);
+		$this->base_url       ??= add_query_arg( 'page', self::AUDIT_SLUG, admin_url( 'tools.php' ) ) . '&url=';
+		$this->label          ??= esc_html__( 'SEO Audit', 'presswow-seo' );
+		$actions['pwseo_audit'] = '<a href="' . esc_url( $this->base_url . rawurlencode( $permalink ) ) . '">' . $this->label . '</a>';
 
 		return $actions;
 	}

@@ -1,47 +1,37 @@
-/*
- * Breadcrumb block — minimal structural styles.
- *
- * Uses BEM naming with the pwseo- prefix.
- * No theme-opinionated visuals. Color overrides are applied through CSS
- * custom properties on the block wrapper; typography/spacing/dimensions use
- * native Gutenberg wrapper styles.
- */
+/* Breadcrumb block — zero-specificity structural defaults. */
 
-.pwseo-breadcrumb {
+:where(.pwseo-breadcrumb) {
 	display: block;
 }
 
-.pwseo-breadcrumb__list {
+:where(.pwseo-breadcrumb__list, .pwseo-breadcrumb__item) {
 	display: flex;
-	flex-wrap: wrap;
 	align-items: center;
-	list-style: none;
 	margin: 0;
+}
+
+:where(.pwseo-breadcrumb__list) {
+	flex-wrap: wrap;
+	list-style: none;
 	padding: 0;
 	gap: 0;
 }
 
-.pwseo-breadcrumb__item {
-	display: flex;
-	align-items: center;
-	margin: 0;
-}
-
-.pwseo-breadcrumb__separator {
+:where(.pwseo-breadcrumb__separator) {
 	display: inline-block;
 	margin: 0 0.35em;
 	user-select: none;
 	color: var(--pwseo-breadcrumb-separator-color);
 }
 
-.pwseo-breadcrumb__link {
+:where(.pwseo-breadcrumb__link) {
 	color: var(--pwseo-breadcrumb-link-color);
 }
 
-.pwseo-breadcrumb__item--ellipsis .pwseo-breadcrumb__label {
+:where(.pwseo-breadcrumb__item--ellipsis .pwseo-breadcrumb__label) {
 	cursor: default;
 }
 
-.pwseo-breadcrumb__item--current .pwseo-breadcrumb__label {
+:where(.pwseo-breadcrumb__item--current .pwseo-breadcrumb__label) {
 	color: var(--pwseo-breadcrumb-current-color);
 }

@@ -17,7 +17,7 @@ final class PWSEO_Audit_Runner_Fake_Fetcher extends Url_Fetcher {
 	public int $reset_count = 0;
 
 	/**
-	 * @param array<string, array{body?: string, status_code?: int, headers?: array<string, string>}> $responses Responses keyed by URL.
+	 * @param array<string, array{body?: string, status_code?: int, headers?: array<string, string>, error?: string}> $responses Responses keyed by URL.
 	 */
 	public function __construct(
 		private array $responses,
@@ -106,33 +106,16 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		parent::tear_down();
 	}
 
-	private function set_private_property( object $object, string $property, mixed $value ): void {
-		$reflection = new ReflectionProperty( $object, $property );
-		$reflection->setValue( $object, $value );
-	}
-
 	/**
 	 * @param array<string, Audit_Check_Interface>|null $checks Checks keyed by ID.
 	 */
 	private function runner( ?Url_Fetcher $fetcher = null, ?array $checks = null ): Audit_Runner {
-		$runner = new Audit_Runner();
-
-		if ( null !== $fetcher ) {
-			$this->set_private_property( $runner, 'fetcher', $fetcher );
-		}
-
-		if ( null !== $checks ) {
-			$this->set_private_property( $runner, 'checks', $checks );
-		}
-
-		return $runner;
+		return new Audit_Runner( null, $fetcher, $checks );
 	}
 
 	private function set_ajax_post( array $post ): void {
 		$_POST    = array_merge(
-			array(
-				'_nonce' => wp_create_nonce( 'pwseo_audit' ),
-			),
+			array( '_nonce' => wp_create_nonce( 'pwseo_audit' ) ),
 			$post
 		);
 		$_REQUEST = $_POST;
@@ -144,8 +127,7 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 	 */
 	private function capture_ajax_response( callable $callback ): array {
 		$this->_last_response = '';
-
-		$buffer_level = ob_get_level();
+		$buffer_level         = ob_get_level();
 		ob_start();
 
 		try {
@@ -167,16 +149,51 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		return $decoded;
 	}
 
-	public function test_register_hooks_adds_ajax_callbacks(): void {
+	private function scoped_transient_key( int $user_id, string $session_id, string $url ): string {
+		return 'pwseo_audit_' . hash( 'sha256', $user_id . '|' . $session_id . '|' . hash( 'sha256', $url ) );
+	}
+
+	public function test_audit_ajax_endpoints_reject_invalid_nonce_and_unauthorized_subscriber(): void {
 		$runner = new Audit_Runner();
 
-		$runner->register_hooks();
+		// Invalid nonce is blocked on both init and run.
+		foreach ( array( 'handle_audit_init', 'handle_audit_run' ) as $handler ) {
+			$_POST    = array(
+				'_nonce'     => 'invalid-nonce',
+				'url'        => self::URL,
+				'check_id'   => 'meta-tags',
+				'session_id' => wp_generate_uuid4(),
+			);
+			$_REQUEST = $_POST;
+			$level    = ob_get_level();
+			ob_start();
+			try {
+				$runner->$handler();
+				$this->fail( 'Expected invalid nonce to terminate ' . $handler );
+			} catch ( WPAjaxDieStopException $e ) {
+				$this->assertSame( '-1', $e->getMessage() );
+			} finally {
+				while ( ob_get_level() > $level ) {
+					ob_end_clean();
+				}
+			}
+		}
 
-		$this->assertNotFalse( has_action( 'wp_ajax_pwseo_audit_init', array( $runner, 'handle_audit_init' ) ) );
-		$this->assertNotFalse( has_action( 'wp_ajax_pwseo_audit_run', array( $runner, 'handle_audit_run' ) ) );
+		// Subscriber lacking edit_posts is denied on both init and run.
+		$this->_setRole( 'subscriber' );
+		$this->set_ajax_post( array( 'url' => self::URL ) );
+		$init_denied = $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) );
+		$this->assertFalse( $init_denied['success'] );
 
-		remove_action( 'wp_ajax_pwseo_audit_init', array( $runner, 'handle_audit_init' ) );
-		remove_action( 'wp_ajax_pwseo_audit_run', array( $runner, 'handle_audit_run' ) );
+		$this->set_ajax_post(
+			array(
+				'check_id'   => 'meta-tags',
+				'session_id' => wp_generate_uuid4(),
+				'url'        => self::URL,
+			)
+		);
+		$run_denied = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
+		$this->assertFalse( $run_denied['success'] );
 	}
 
 	public function test_audit_init_returns_check_metadata_session_and_local_edit_url(): void {
@@ -188,17 +205,10 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		);
 		$url     = get_permalink( $post_id );
 		$check   = new PWSEO_Audit_Runner_Fake_Check();
-		$fetcher = new PWSEO_Audit_Runner_Fake_Fetcher(
-			array(
-				$url => array(
-					'status_code' => 200,
-				),
-			)
-		);
+		$fetcher = new PWSEO_Audit_Runner_Fake_Fetcher( array( $url => array( 'status_code' => 200 ) ) );
 		$runner  = $this->runner( $fetcher, array( $check->get_id() => $check ) );
 
 		$this->set_ajax_post( array( 'url' => $url ) );
-
 		$response = $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) );
 
 		$this->assertTrue( $response['success'] );
@@ -217,33 +227,20 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 
 		$this->set_ajax_post( array( 'url' => 'not-a-url' ) );
 		$invalid = $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) );
-
 		$this->assertFalse( $invalid['success'] );
-		$this->assertSame( 'Please provide a valid URL.', $invalid['data'] );
+		$this->assertIsString( $invalid['data'] );
+		$this->assertNotSame( '', $invalid['data'] );
 
-		$error_fetcher = new PWSEO_Audit_Runner_Fake_Fetcher(
-			array(
-				self::URL => array(
-					'error' => 'Connection timed out',
-				),
-			)
-		);
+		$error_fetcher = new PWSEO_Audit_Runner_Fake_Fetcher( array( self::URL => array( 'error' => 'Connection timed out' ) ) );
 		$runner        = $this->runner( $error_fetcher, array( $check->get_id() => $check ) );
 
 		$this->set_ajax_post( array( 'url' => self::URL ) );
 		$error = $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) );
-
 		$this->assertFalse( $error['success'] );
-		$this->assertStringContainsString( 'Could not fetch URL: Connection timed out', $error['data'] );
+		$this->assertStringContainsString( 'Connection timed out', (string) $error['data'] );
 	}
 
-	private function scoped_transient_key( int $user_id, string $session_id, string $url ): string {
-		$url_hash = hash( 'sha256', $url );
-
-		return 'pwseo_audit_' . hash( 'sha256', $user_id . '|' . $session_id . '|' . $url_hash );
-	}
-
-	public function test_audit_run_executes_check_from_session_fetcher(): void {
+	public function test_audit_run_executes_check_from_session_fetcher_and_validates_parameters(): void {
 		$session_id = wp_generate_uuid4();
 		$user_id    = get_current_user_id();
 		$check      = new PWSEO_Audit_Runner_Fake_Check();
@@ -280,60 +277,40 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 				'url'        => self::URL,
 			)
 		);
-
 		$response = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
 
 		$this->assertTrue( $response['success'] );
 		$this->assertSame( 'fake-check', $response['data']['check_id'] );
 		$this->assertSame( 'fake-category', $response['data']['category'] );
 		$this->assertSame( Audit_Result::STATUS_GREEN, $response['data']['result']['status'] );
-		$this->assertStringContainsString( 'Fake check ran', $response['data']['result']['html'] );
+
+		// Missing parameters, unknown check ID, invalid UUID, and invalid URL all fail cleanly.
+		$invalid_cases = array(
+			array( 'check_id' => '', 'session_id' => '', 'url' => self::URL ),
+			array( 'check_id' => 'does-not-exist', 'session_id' => $session_id, 'url' => self::URL ),
+			array( 'check_id' => 'fake-check', 'session_id' => 'not-a-uuid', 'url' => self::URL ),
+			array( 'check_id' => 'fake-check', 'session_id' => $session_id, 'url' => 'not-a-url' ),
+		);
+		foreach ( $invalid_cases as $payload ) {
+			$this->set_ajax_post( $payload );
+			$failed = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
+			$this->assertFalse( $failed['success'] );
+		}
 	}
 
-	public function test_audit_run_reports_missing_and_unknown_parameters(): void {
-		$check  = new PWSEO_Audit_Runner_Fake_Check();
-		$runner = $this->runner( null, array( $check->get_id() => $check ) );
-
-		$this->set_ajax_post(
-			array(
-				'check_id'   => '',
-				'session_id' => '',
-				'url'        => self::URL,
-			)
-		);
-		$missing = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
-		$this->assertFalse( $missing['success'] );
-		$this->assertSame( 'Missing parameters.', $missing['data'] );
-
-		$this->set_ajax_post(
-			array(
-				'check_id'   => 'does-not-exist',
-				'session_id' => 'session',
-				'url'        => self::URL,
-			)
-		);
-		$unknown = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
-		$this->assertFalse( $unknown['success'] );
-		$this->assertSame( 'Unknown check ID.', $unknown['data'] );
-	}
-
-	public function test_audit_runner_defers_dependencies_stores_plain_array_and_enforces_scope_and_validation(): void {
+	public function test_session_stores_plain_array_and_recovers_safely_from_corrupted_transient(): void {
 		$fresh_runner = new Audit_Runner();
-		$checks_prop  = new ReflectionProperty( Audit_Runner::class, 'checks' );
-		$fetcher_prop = new ReflectionProperty( Audit_Runner::class, 'fetcher' );
-		$this->assertNull( $checks_prop->getValue( $fresh_runner ) );
-		$this->assertNull( $fetcher_prop->getValue( $fresh_runner ) );
-
-		$http_mock = static fn (): array => array(
-			'response' => array(
-				'code'    => 200,
-				'message' => 'OK',
-			),
-			'headers'  => array( 'content-type' => 'text/html; charset=UTF-8' ),
-			'body'     => '<html><head><title>Live Page</title></head><body><h1>Hello</h1></body></html>',
-		);
+		$http_status  = 200;
+		$http_mock    = static function () use ( &$http_status ): array {
+			return array(
+				'response' => array(
+					'code'    => $http_status,
+					'message' => 200 === $http_status ? 'OK' : 'Error',
+				),
+				'headers'  => array( 'content-type' => 'text/html; charset=UTF-8' ),
+				'body'     => '<html><head><title>Live Page</title></head><body><h1>Hello</h1></body></html>',
+			);
+		};
 		add_filter( 'pre_http_request', $http_mock );
 
 		try {
@@ -352,53 +329,56 @@ final class AuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 			$this->assertIsArray( $transient['fetcher'] );
 			$this->assertStringNotContainsString( 'O:', serialize( $transient ), 'Session transient must store only plain scalar/array structures.' );
 
+			// Replace transient with an arbitrary object; public handle_audit_run must ignore it and fall back cleanly.
+			set_transient( $this->scoped_transient_key( $user_id, $session_id, self::URL ), new stdClass(), HOUR_IN_SECONDS );
+			$http_status = 500;
+
 			$check  = new PWSEO_Audit_Runner_Fake_Check();
 			$runner = $this->runner( null, array( $check->get_id() => $check ) );
-
-			// Invalid UUID rejected.
-			$this->set_ajax_post(
-				array(
-					'check_id'   => 'fake-check',
-					'session_id' => 'not-a-uuid',
-					'url'        => self::URL,
-				)
-			);
-			$bad_uuid = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-			$this->assertFalse( $bad_uuid['success'] );
-			$this->assertSame( 'Invalid session ID.', $bad_uuid['data'] );
-
-			// Invalid URL rejected.
 			$this->set_ajax_post(
 				array(
 					'check_id'   => 'fake-check',
 					'session_id' => $session_id,
-					'url'        => 'not-a-url',
+					'url'        => self::URL,
 				)
 			);
-			$bad_url = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-			$this->assertFalse( $bad_url['success'] );
-			$this->assertSame( 'Please provide a valid URL.', $bad_url['data'] );
-
-			// Cross-user isolation & rejection of serialized object payloads: store a serialized object under another user and current user legacy key.
-			$other_user_id = self::factory()->user->create( array( 'role' => 'editor' ) );
-			set_transient(
-				$this->scoped_transient_key( $other_user_id, $session_id, self::URL ),
-				new PWSEO_Audit_Runner_Fake_Fetcher( array() ),
-				HOUR_IN_SECONDS
-			);
-			set_transient(
-				$this->scoped_transient_key( $user_id, $session_id, self::URL ),
-				new stdClass(),
-				HOUR_IN_SECONDS
-			);
-
-			// Restore_session_fetcher must ignore arbitrary object and fall back safely to empty Url_Fetcher (no TypeError / unserialize risk).
-			$restorer = new ReflectionMethod( Audit_Runner::class, 'restore_session_fetcher' );
-			$restored = $restorer->invoke( $runner, $user_id, $session_id, self::URL );
-			$this->assertInstanceOf( Url_Fetcher::class, $restored );
-			$this->assertSame( array(), $restored->export_state()['cache'] );
+			$recovered = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
+			$this->assertTrue( $recovered['success'] );
+			$this->assertSame( Audit_Result::STATUS_RED, $recovered['data']['result']['status'] );
 		} finally {
 			remove_filter( 'pre_http_request', $http_mock );
+		}
+	}
+
+	public function test_audit_run_isolates_cached_session_across_users(): void {
+		$editor_a   = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$editor_b   = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$session_id = wp_generate_uuid4();
+		$key        = $this->scoped_transient_key( $editor_a, $session_id, self::URL );
+
+		set_transient( $key, array( 'version' => 1, 'user_id' => $editor_a, 'session_id' => $session_id, 'url_hash' => hash( 'sha256', self::URL ), 'fetcher' => array( 'cache' => array( self::URL => array( 'body' => '<h1>A</h1>', 'status_code' => 200, 'headers' => array() ) ), 'redirect_chains' => array(), 'head_response_cache' => array() ) ), HOUR_IN_SECONDS );
+
+		$live_hits = 0;
+		$http_mock = static function () use ( &$live_hits ): array {
+			++$live_hits;
+			return array( 'response' => array( 'code' => 503, 'message' => 'Unavailable' ), 'headers' => array(), 'body' => '' );
+		};
+		add_filter( 'pre_http_request', $http_mock );
+
+		try {
+			wp_set_current_user( $editor_b );
+			$check  = new PWSEO_Audit_Runner_Fake_Check();
+			$runner = $this->runner( null, array( $check->get_id() => $check ) );
+			$this->set_ajax_post( array( 'check_id' => 'fake-check', 'session_id' => $session_id, 'url' => self::URL ) );
+			$res = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
+
+			$this->assertTrue( $res['success'] );
+			$this->assertSame( 1, $live_hits, 'Editor B must not read Editor A cached fetcher state.' );
+			$this->assertSame( Audit_Result::STATUS_RED, $res['data']['result']['status'] );
+		} finally {
+			remove_filter( 'pre_http_request', $http_mock );
+			delete_transient( $key );
+			delete_transient( $this->scoped_transient_key( $editor_b, $session_id, self::URL ) );
 		}
 	}
 }

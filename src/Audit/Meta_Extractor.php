@@ -2,9 +2,6 @@
 /**
  * Meta tag extractor utility.
  *
- * Parses an HTML document once and provides convenient getters
- * for Open Graph, Twitter Card, JSON-LD, and standard meta tags.
- *
  * @package PressWOW\SEO\Audit
  */
 
@@ -13,65 +10,30 @@ declare( strict_types=1 );
 namespace PressWOW\SEO\Audit;
 
 /**
- * Extracts meta tags and structured data from an HTML document.
+ * Extracts meta tags and structured data from an HTML document in one pass.
  */
 class Meta_Extractor {
 
 	/**
-	 * Parsed Open Graph tags.
-	 *
 	 * @var array<string, string>
 	 */
 	private array $og = array();
 
 	/**
-	 * Parsed Twitter Card tags.
-	 *
 	 * @var array<string, string>
 	 */
 	private array $twitter = array();
 
 	/**
-	 * Parsed JSON-LD data.
-	 *
 	 * @var array<int, array<string, mixed>>
 	 */
 	private array $json_ld = array();
 
-	/**
-	 * Title tag content.
-	 *
-	 * @var string
-	 */
-	private string $title = '';
-
-	/**
-	 * Meta description content.
-	 *
-	 * @var string
-	 */
+	private string $title       = '';
 	private string $description = '';
+	private string $favicon     = '';
+	private string $lang        = '';
 
-	/**
-	 * Favicon URL.
-	 *
-	 * @var string
-	 */
-	private string $favicon = '';
-
-	/**
-	 * HTML lang attribute.
-	 *
-	 * @var string
-	 */
-	private string $lang = '';
-
-	/**
-	 * Constructor — parses the HTML document immediately.
-	 *
-	 * @param string $html HTML body.
-	 * @param string $url  The audited URL.
-	 */
 	public function __construct(
 		private string $html,
 		private string $url,
@@ -79,46 +41,51 @@ class Meta_Extractor {
 		$this->parse();
 	}
 
-	/**
-	 * Parse all relevant data from the HTML.
-	 *
-	 * @return void
-	 */
 	private function parse(): void {
-		// Title tag.
 		if ( preg_match( '/<title[^>]*>(.*?)<\/title>/is', $this->html, $m ) ) {
 			$this->title = trim( html_entity_decode( wp_strip_all_tags( $m[1] ), ENT_QUOTES, 'UTF-8' ) );
 		}
 
-		// Meta description.
-		if ( preg_match( '/<meta\s+name=["\']description["\']\s+content=["\'](.*?)["\']/is', $this->html, $m )
-			|| preg_match( '/<meta\s+content=["\'](.*?)["\']\s+name=["\']description["\']/is', $this->html, $m )
-		) {
-			$this->description = trim( html_entity_decode( $m[1], ENT_QUOTES, 'UTF-8' ) );
-		}
+		$processor = new \WP_HTML_Tag_Processor( $this->html );
+		while ( $processor->next_tag() ) {
+			$tag = $processor->get_tag();
 
-		// Open Graph tags — two-step: match meta tags, then extract attributes.
-		// Handles any attribute order (e.g. name="image" property="og:image" content="...").
-		preg_match_all( '/<meta\s[^>]*>/is', $this->html, $meta_tags );
-		foreach ( $meta_tags[0] as $tag ) {
-			if ( preg_match( '/(?:property|name)\s*=\s*["\']?(og:[^"\'>\s]+)["\']?/i', $tag, $prop )
-				&& preg_match( '/content\s*=\s*["\']([^"\']*)["\']?/i', $tag, $val )
-			) {
-				$this->og[ $prop[1] ] = html_entity_decode( $val[1], ENT_QUOTES, 'UTF-8' );
+			if ( 'HTML' === $tag && '' === $this->lang ) {
+				$lang = $processor->get_attribute( 'lang' );
+				if ( is_string( $lang ) ) {
+					$this->lang = trim( $lang );
+				}
+			} elseif ( 'LINK' === $tag && '' === $this->favicon ) {
+				$rel  = strtolower( trim( (string) $processor->get_attribute( 'rel' ) ) );
+				$href = $processor->get_attribute( 'href' );
+				if ( ( 'icon' === $rel || 'shortcut icon' === $rel ) && is_string( $href ) && '' !== $href ) {
+					$this->favicon = \WP_Http::make_absolute_url( $href, $this->url );
+				}
+			} elseif ( 'META' === $tag ) {
+				$content = $processor->get_attribute( 'content' );
+				if ( ! is_string( $content ) ) {
+					continue;
+				}
+				$name = $processor->get_attribute( 'name' );
+				$prop = $processor->get_attribute( 'property' );
+				if ( '' === $this->description && is_string( $name ) && 'description' === strtolower( trim( $name ) ) ) {
+					$this->description = trim( $content );
+				}
+				foreach ( array( $prop, $name ) as $attr ) {
+					if ( ! is_string( $attr ) ) {
+						continue;
+					}
+					$lower = strtolower( trim( $attr ) );
+					if ( str_starts_with( $lower, 'og:' ) ) {
+						$this->og[ $lower ] = $content;
+					} elseif ( str_starts_with( $lower, 'twitter:' ) ) {
+						$this->twitter[ $lower ] = $content;
+					}
+				}
 			}
 		}
 
-		// Twitter Card tags — same two-step approach.
-		foreach ( $meta_tags[0] as $tag ) {
-			if ( preg_match( '/(?:property|name)\s*=\s*["\']?(twitter:[^"\'>\s]+)["\']?/i', $tag, $prop )
-				&& preg_match( '/content\s*=\s*["\']([^"\']*)["\']?/i', $tag, $val )
-			) {
-				$this->twitter[ $prop[1] ] = html_entity_decode( $val[1], ENT_QUOTES, 'UTF-8' );
-			}
-		}
-
-		// JSON-LD.
-		preg_match_all( '/<script\s+type=["\']application\/ld\+json["\']\s*>(.*?)<\/script>/is', $this->html, $matches );
+		preg_match_all( '/<script\b[^>]*\btype=["\']application\/ld\+json["\'][^>]*>(.*?)<\/script>/is', $this->html, $matches );
 		$blocks = array();
 		foreach ( $matches[1] as $json_string ) {
 			$data = json_decode( $json_string, true );
@@ -126,20 +93,7 @@ class Meta_Extractor {
 				$blocks[] = $data;
 			}
 		}
-
 		$this->json_ld = Schema_Graph_Resolver::flatten_blocks( $blocks );
-
-		// Favicon.
-		if ( preg_match( '/<link\s+[^>]*rel=["\'](?:icon|shortcut icon)["\']\s+[^>]*href=["\'](.*?)["\']/is', $this->html, $m )
-			|| preg_match( '/<link\s+[^>]*href=["\'](.*?)["\']\s+[^>]*rel=["\'](?:icon|shortcut icon)["\']/is', $this->html, $m )
-		) {
-			$this->favicon = $this->resolve_url( $m[1] );
-		}
-
-		// Lang attribute.
-		if ( preg_match( '/<html[^>]*\slang=["\'](.*?)["\']/is', $this->html, $m ) ) {
-			$this->lang = trim( $m[1] );
-		}
 	}
 
 	public function get_title(): string {
@@ -154,92 +108,51 @@ class Meta_Extractor {
 		return $this->url;
 	}
 
-	/**
-	 * Get an Open Graph property value.
-	 *
-	 * @param string $property Full property name (e.g. 'og:title').
-	 * @return string
-	 */
 	public function get_og( string $property ): string {
-		return $this->og[ $property ] ?? '';
+		return $this->og[ strtolower( $property ) ] ?? '';
 	}
 
-	/**
-	 * Get a Twitter Card property value.
-	 *
-	 * @param string $property Full property name (e.g. 'twitter:title').
-	 * @return string
-	 */
 	public function get_twitter( string $property ): string {
-		return $this->twitter[ $property ] ?? '';
+		return $this->twitter[ strtolower( $property ) ] ?? '';
 	}
 
 	/**
-	 * Get the best available title (OG → Twitter → title tag).
-	 *
-	 * @return string
+	 * @return array<string, string>
 	 */
+	public function get_all_twitter(): array {
+		return $this->twitter;
+	}
+
 	public function get_best_title(): string {
-		$og_title      = $this->get_og( 'og:title' );
-		$twitter_title = $this->get_twitter( 'twitter:title' );
-
-		return '' !== $og_title ? $og_title : ( '' !== $twitter_title ? $twitter_title : $this->title );
+		return '' !== $this->get_og( 'og:title' )
+		? $this->get_og( 'og:title' )
+		: ( '' !== $this->get_twitter( 'twitter:title' ) ? $this->get_twitter( 'twitter:title' ) : $this->title );
 	}
 
-	/**
-	 * Get the best available description (OG → Twitter → meta description).
-	 *
-	 * @return string
-	 */
 	public function get_best_description(): string {
-		$og_description      = $this->get_og( 'og:description' );
-		$twitter_description = $this->get_twitter( 'twitter:description' );
-
-		return '' !== $og_description ? $og_description : ( '' !== $twitter_description ? $twitter_description : $this->description );
+		return '' !== $this->get_og( 'og:description' )
+		? $this->get_og( 'og:description' )
+		: ( '' !== $this->get_twitter( 'twitter:description' ) ? $this->get_twitter( 'twitter:description' ) : $this->description );
 	}
 
-	/**
-	 * Get the best available image URL (OG → Twitter).
-	 *
-	 * @return string
-	 */
 	public function get_best_image(): string {
-		$og_image = $this->get_og( 'og:image' );
-
-		return '' !== $og_image ? $og_image : $this->get_twitter( 'twitter:image' );
+		return '' !== $this->get_og( 'og:image' ) ? $this->get_og( 'og:image' ) : $this->get_twitter( 'twitter:image' );
 	}
 
-	/**
-	 * Get site name from JSON-LD WebSite → OG → title separator → domain.
-	 *
-	 * Google determines the site name from structured data, OG tags, or
-	 * infers it from the title tag separator pattern (e.g. "Page - Site Name").
-	 *
-	 * @return string
-	 */
 	public function get_site_name(): string {
-		$site_name = $this->get_og( 'og:site_name' );
-
-		if ( '' !== $site_name ) {
-			return $site_name;
+		if ( '' !== $this->get_og( 'og:site_name' ) ) {
+			return $this->get_og( 'og:site_name' );
 		}
 
-		// Check JSON-LD WebSite or Organization schema.
-		$website = $this->get_json_ld_by_type( 'WebSite' );
-		if ( null !== $website && ! empty( $website['name'] ) ) {
-			return (string) $website['name'];
+		foreach ( array( 'WebSite', 'Organization' ) as $schema_type ) {
+			$node = $this->get_json_ld_by_type( $schema_type );
+			if ( null !== $node && ! empty( $node['name'] ) ) {
+				return (string) $node['name'];
+			}
 		}
 
-		$org = $this->get_json_ld_by_type( 'Organization' );
-		if ( null !== $org && ! empty( $org['name'] ) ) {
-			return (string) $org['name'];
-		}
-
-		// Try to extract site name from title separator patterns
-		// (e.g. "Page Title - Site Name", "Page Title | Site Name").
 		if ( '' !== $this->title ) {
-			$separators = array( ' – ', ' — ', ' - ', ' | ', ' · ', ' :: ' );
-			foreach ( $separators as $sep ) {
+			foreach ( array( ' – ', ' — ', ' - ', ' | ', ' · ', ' :: ' ) as $sep ) {
 				$pos = strrpos( $this->title, $sep );
 				if ( false !== $pos ) {
 					$candidate = trim( substr( $this->title, $pos + strlen( $sep ) ) );
@@ -250,51 +163,23 @@ class Meta_Extractor {
 			}
 		}
 
-		// Fallback: bare domain without www prefix.
-		$parsed = wp_parse_url( $this->url );
-		$host   = $parsed['host'] ?? '';
-
-		$stripped = preg_replace( '/^www\./i', '', $host );
-
-		return is_string( $stripped ) ? $stripped : $host;
+		$host = $this->get_domain();
+		return preg_replace( '/^www\./i', '', $host ) ?? $host;
 	}
 
-	/**
-	 * Get the display domain from the URL.
-	 *
-	 * @return string
-	 */
 	public function get_domain(): string {
-		$parsed = wp_parse_url( $this->url );
-		return $parsed['host'] ?? '';
+		return (string) ( wp_parse_url( $this->url, PHP_URL_HOST ) ?? '' );
 	}
 
-	/**
-	 * Get the display URL breadcrumb like Google shows it.
-	 *
-	 * Google format: "https://www.example.com › path › page"
-	 * For root or single-segment paths: "https://www.example.com › ..."
-	 *
-	 * @return string
-	 */
 	public function get_breadcrumb(): string {
 		$parsed = wp_parse_url( $this->url );
-		$scheme = $parsed['scheme'] ?? 'https';
-		$host   = $parsed['host'] ?? '';
+		$base   = ( $parsed['scheme'] ?? 'https' ) . '://' . ( $parsed['host'] ?? '' );
 		$path   = $parsed['path'] ?? '/';
-		$base   = $scheme . '://' . $host;
-
 		if ( '/' === $path || '' === $path ) {
 			return $base;
 		}
-
 		$parts = array_filter( explode( '/', trim( $path, '/' ) ) );
-
-		if ( count( $parts ) <= 1 ) {
-			return $base . ' › ...';
-		}
-
-		return $base . ' › ' . implode( ' › ', $parts );
+		return count( $parts ) <= 1 ? $base . ' › ...' : $base . ' › ' . implode( ' › ', $parts );
 	}
 
 	public function get_favicon(): string {
@@ -306,8 +191,6 @@ class Meta_Extractor {
 	}
 
 	/**
-	 * Get all JSON-LD items.
-	 *
 	 * @return array<int, array<string, mixed>>
 	 */
 	public function get_json_ld(): array {
@@ -315,40 +198,15 @@ class Meta_Extractor {
 	}
 
 	/**
-	 * Find a JSON-LD item by @type.
-	 *
-	 * @param string $type Schema type (e.g. 'Organization').
 	 * @return array<string, mixed>|null
 	 */
 	public function get_json_ld_by_type( string $type ): ?array {
 		foreach ( $this->json_ld as $item ) {
 			$item_type = $item['@type'] ?? '';
-
-			if ( is_array( $item_type ) ) {
-				if ( in_array( $type, $item_type, true ) ) {
-					return $item;
-				}
-			} elseif ( $item_type === $type ) {
+			if ( $item_type === $type || ( is_array( $item_type ) && in_array( $type, $item_type, true ) ) ) {
 				return $item;
 			}
 		}
 		return null;
-	}
-
-	/**
-	 * Resolve a potentially relative URL against the audited URL.
-	 *
-	 * @param string $href URL or path.
-	 * @return string Absolute URL.
-	 */
-	private function resolve_url( string $href ): string {
-		if ( str_starts_with( $href, 'http' ) || str_starts_with( $href, '//' ) ) {
-			return $href;
-		}
-
-		$parsed = wp_parse_url( $this->url );
-		$base   = ( $parsed['scheme'] ?? 'https' ) . '://' . ( $parsed['host'] ?? '' );
-
-		return $base . '/' . ltrim( $href, '/' );
 	}
 }

@@ -1,23 +1,17 @@
 export default {
 	'pwseo-audit': {
-		isEligible( post ) {
-			return post?.status === 'publish' && Boolean( post?.link );
-		},
+		isEligible: ( post ) =>
+			post?.status === 'publish' && Boolean( post?.link ),
 		callback( posts, { onActionPerformed } = {} ) {
-			const post = posts?.[ 0 ];
-			if ( ! post?.link ) {
+			const link = posts?.[ 0 ]?.link;
+			if ( ! link ) {
 				return;
 			}
-
-			const auditUrl = new URL( 'tools.php', window.location.href );
-			auditUrl.searchParams.set( 'page', 'pwseo-audit' );
-			auditUrl.searchParams.set( 'url', post.link );
-
-			window.location.assign( auditUrl.toString() );
-
-			if ( typeof onActionPerformed === 'function' ) {
-				onActionPerformed( posts );
-			}
+			const url = new URL( 'tools.php', window.location.href );
+			url.searchParams.set( 'page', 'pwseo-audit' );
+			url.searchParams.set( 'url', link );
+			window.location.assign( url.toString() );
+			onActionPerformed?.( posts );
 		},
 	},
 };

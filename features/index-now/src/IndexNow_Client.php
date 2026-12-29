@@ -13,22 +13,17 @@ namespace PressWOW\SEO\Features\IndexNow;
  * Sends verified same-host URLs to the IndexNow batch endpoint.
  */
 final class IndexNow_Client {
-	/**
-	 * IndexNow's shared API endpoint.
-	 */
+
 	private const API_ENDPOINT = 'https://api.indexnow.org/indexnow';
 
-	/**
-	 * Maximum URLs accepted by the IndexNow batch protocol.
-	 */
 	private const MAX_URLS_PER_REQUEST = 10000;
 
 	/**
 	 * Submit an IndexNow batch without waiting for a remote response.
 	 *
 	 * @param array<array-key, mixed> $urls    Candidate URLs to submit.
-	 * @param string                   $api_key IndexNow API key (8-128 ASCII letters, digits, or dashes).
-	 * @return true|\WP_Error True when the request was accepted for dispatch, or an error on validation or transport failure.
+	 * @param string                  $api_key IndexNow API key (8-128 ASCII letters, digits, or dashes).
+	 * @return true|\WP_Error
 	 */
 	public function submit( array $urls, string $api_key ): true|\WP_Error {
 		if ( 1 !== preg_match( '/\A[A-Za-z0-9-]{8,128}\z/D', $api_key ) ) {
@@ -38,7 +33,15 @@ final class IndexNow_Client {
 			);
 		}
 
-		$normalized_urls = $this->normalize_urls( $urls );
+		$host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+		if ( '' === $host ) {
+			return new \WP_Error(
+				'pwseo_indexnow_invalid_home_url',
+				__( 'The site home URL does not have a valid host for IndexNow submission.', 'presswow-seo' )
+			);
+		}
+
+		$normalized_urls = $this->normalize_urls( $urls, strtolower( $host ) );
 		if ( array() === $normalized_urls ) {
 			return new \WP_Error(
 				'pwseo_indexnow_no_urls',
@@ -53,21 +56,14 @@ final class IndexNow_Client {
 			);
 		}
 
-		$host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
-		if ( '' === $host ) {
-			return new \WP_Error(
-				'pwseo_indexnow_invalid_home_url',
-				__( 'The site home URL does not have a valid host for IndexNow submission.', 'presswow-seo' )
-			);
-		}
-
-		$payload = array(
-			'host'        => $host,
-			'key'         => $api_key,
-			'keyLocation' => home_url( '/' . $api_key . '.txt' ),
-			'urlList'     => $normalized_urls,
+		$body = wp_json_encode(
+			array(
+				'host'        => $host,
+				'key'         => $api_key,
+				'keyLocation' => home_url( '/' . $api_key . '.txt' ),
+				'urlList'     => $normalized_urls,
+			)
 		);
-		$body    = wp_json_encode( $payload );
 
 		if ( false === $body ) {
 			return new \WP_Error(
@@ -79,9 +75,7 @@ final class IndexNow_Client {
 		$response = wp_remote_post(
 			self::API_ENDPOINT,
 			array(
-				'headers'   => array(
-					'Content-Type' => 'application/json; charset=utf-8',
-				),
+				'headers'   => array( 'Content-Type' => 'application/json; charset=utf-8' ),
 				'body'      => $body,
 				'timeout'   => 5,
 				'blocking'  => false,
@@ -111,41 +105,28 @@ final class IndexNow_Client {
 	/**
 	 * Normalize valid current-site HTTP(S) URLs and remove duplicates.
 	 *
-	 * @param array<array-key, mixed> $urls Candidate URLs.
-	 * @return array<int, string> Valid URLs in first-seen order.
+	 * @param array<array-key, mixed> $urls      Candidate URLs.
+	 * @param string                  $home_host Lowercased home host.
+	 * @return array<int, string>
 	 */
-	private function normalize_urls( array $urls ): array {
-		$home_host  = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+	private function normalize_urls( array $urls, string $home_host ): array {
 		$normalized = array();
 		$seen       = array();
-
-		if ( '' === $home_host ) {
-			return $normalized;
-		}
 
 		foreach ( $urls as $url ) {
 			if ( ! is_string( $url ) ) {
 				continue;
 			}
 
-			$url = trim( $url );
-			if ( '' === $url ) {
+			$url = esc_url_raw( trim( $url ), array( 'http', 'https' ) );
+			if ( '' === $url || isset( $seen[ $url ] ) ) {
 				continue;
 			}
 
-			$url   = esc_url_raw( $url, array( 'http', 'https' ) );
-			$parts = wp_parse_url( $url );
-			if ( '' === $url || ! is_array( $parts ) ) {
-				continue;
-			}
-
-			$scheme = isset( $parts['scheme'] ) ? strtolower( (string) $parts['scheme'] ) : '';
-			$host   = isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
-			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) || strtolower( $home_host ) !== $host ) {
-				continue;
-			}
-
-			if ( isset( $seen[ $url ] ) ) {
+			$parts  = wp_parse_url( $url );
+			$scheme = is_array( $parts ) && isset( $parts['scheme'] ) ? strtolower( (string) $parts['scheme'] ) : '';
+			$host   = is_array( $parts ) && isset( $parts['host'] ) ? strtolower( (string) $parts['host'] ) : '';
+			if ( ! in_array( $scheme, array( 'http', 'https' ), true ) || $home_host !== $host ) {
 				continue;
 			}
 

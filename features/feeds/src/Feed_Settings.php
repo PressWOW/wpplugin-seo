@@ -12,11 +12,21 @@ namespace PressWOW\SEO\Features\Feeds;
 use PressWOW\SEO\Options\Settings_Repository;
 
 /**
- * Persists the disabled feed-family set.
+ * Persists the disabled feed-family set with memoized flip-map lookups.
  */
 final class Feed_Settings {
 
 	public const OPTION_NAME = 'pwseo_disabled_feed_families';
+
+	private bool $has_cache = false;
+
+	private mixed $cached_raw = null;
+
+	/** @var array<int, string> */
+	private array $cached_disabled = array();
+
+	/** @var array<string, true> */
+	private array $cached_disabled_map = array();
 
 	public function __construct( private Settings_Repository $settings ) {}
 
@@ -26,16 +36,29 @@ final class Feed_Settings {
 	 * @return array<int, string>
 	 */
 	public function get_disabled(): array {
-		$value = $this->settings->get( self::OPTION_NAME, array() );
+		$this->sync_cache();
 
-		return is_array( $value ) ? $this->normalize_identifiers( $value ) : array();
+		return $this->cached_disabled;
+	}
+
+	/**
+	 * Return disabled identifiers as an O(1) lookup map.
+	 *
+	 * @return array<string, true>
+	 */
+	public function get_disabled_map(): array {
+		$this->sync_cache();
+
+		return $this->cached_disabled_map;
 	}
 
 	/**
 	 * Determine whether one family is disabled.
 	 */
 	public function is_disabled( string $identifier ): bool {
-		return in_array( $identifier, $this->get_disabled(), true );
+		$this->sync_cache();
+
+		return isset( $this->cached_disabled_map[ $identifier ] );
 	}
 
 	/**
@@ -52,6 +75,19 @@ final class Feed_Settings {
 		$result    = $this->normalize_identifiers( array_merge( $preserved, $disabled ) );
 
 		$this->settings->update( self::OPTION_NAME, $result );
+		$this->has_cache = false;
+	}
+
+	private function sync_cache(): void {
+		$raw = $this->settings->get( self::OPTION_NAME, array() );
+		if ( $this->has_cache && $raw === $this->cached_raw ) {
+			return;
+		}
+
+		$this->cached_raw          = $raw;
+		$this->cached_disabled     = is_array( $raw ) ? $this->normalize_identifiers( $raw ) : array();
+		$this->cached_disabled_map = array_fill_keys( $this->cached_disabled, true );
+		$this->has_cache           = true;
 	}
 
 	/**

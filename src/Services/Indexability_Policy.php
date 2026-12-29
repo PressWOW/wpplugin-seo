@@ -16,9 +16,6 @@ use PressWOW\SEO\Options\Settings_Repository;
  */
 final class Indexability_Policy {
 
-	/**
-	 * @param Settings_Repository $settings SEO settings repository.
-	 */
 	public function __construct(
 		private Settings_Repository $settings,
 	) {}
@@ -26,15 +23,11 @@ final class Indexability_Policy {
 	/**
 	 * Resolve one content object's indexability.
 	 *
-	 * Explicit metadata overrides the post-type setting, which overrides the
-	 * global default.
-	 *
 	 * @param int|\WP_Post $post Post ID or object.
 	 * @return bool True when the object may be indexed.
 	 */
 	public function is_indexable( int|\WP_Post $post ): bool {
 		$post = is_int( $post ) ? get_post( $post ) : $post;
-
 		if ( ! $post instanceof \WP_Post ) {
 			return false;
 		}
@@ -48,36 +41,23 @@ final class Indexability_Policy {
 
 	/**
 	 * Resolve the default indexability for a post type.
-	 *
-	 * @param string $post_type Post type slug.
-	 * @return bool True when objects without explicit metadata may be indexed.
 	 */
 	public function is_post_type_indexable( string $post_type ): bool {
-		$setting = $this->settings->string( "pwseo_robots_{$post_type}_index", 'global' );
-
-		if ( 'index' === $setting ) {
-			return true;
-		}
-
-		if ( 'noindex' === $setting ) {
-			return false;
-		}
-
-		return ! $this->settings->bool( 'pwseo_robots_global_noindex' );
+		return match ( $this->settings->string( "pwseo_robots_{$post_type}_index", 'global' ) ) {
+			'index'   => true,
+			'noindex' => false,
+			default   => ! $this->settings->bool( 'pwseo_robots_global_noindex' ),
+		};
 	}
 
 	/**
 	 * Resolve one content object's nofollow directive.
-	 *
-	 * Explicit metadata overrides the post-type setting, which overrides the
-	 * global default.
 	 *
 	 * @param int|\WP_Post $post Post ID or object.
 	 * @return bool True when links on the object should carry nofollow.
 	 */
 	public function is_nofollow( int|\WP_Post $post ): bool {
 		$post = is_int( $post ) ? get_post( $post ) : $post;
-
 		if ( ! $post instanceof \WP_Post ) {
 			return false;
 		}
@@ -91,31 +71,17 @@ final class Indexability_Policy {
 
 	/**
 	 * Resolve the default nofollow directive for a post type.
-	 *
-	 * @param string $post_type Post type slug.
-	 * @return bool True when objects without explicit metadata carry nofollow.
 	 */
 	public function is_post_type_nofollow( string $post_type ): bool {
-		$setting = $this->settings->string( "pwseo_robots_{$post_type}_follow", 'global' );
-
-		if ( 'nofollow' === $setting ) {
-			return true;
-		}
-
-		if ( 'follow' === $setting ) {
-			return false;
-		}
-
-		return $this->settings->bool( 'pwseo_robots_global_nofollow' );
+		return match ( $this->settings->string( "pwseo_robots_{$post_type}_follow", 'global' ) ) {
+			'nofollow' => true,
+			'follow'   => false,
+			default    => $this->settings->bool( 'pwseo_robots_global_nofollow' ),
+		};
 	}
 
 	/**
 	 * Resolve indexability for the current frontend request.
-	 *
-	 * Singular requests use object precedence. Non-singular requests have no
-	 * object or post-type override, so the global default applies directly.
-	 *
-	 * @return bool True when the request may be indexed.
 	 */
 	public function is_current_request_indexable(): bool {
 		if ( is_singular() ) {

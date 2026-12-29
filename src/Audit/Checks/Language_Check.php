@@ -2,8 +2,6 @@
 /**
  * Language audit check.
  *
- * Combines HTML lang attribute, Content-Language header, and hreflang tags.
- *
  * @package PressWOW\SEO\Audit\Checks
  */
 
@@ -13,13 +11,9 @@ namespace PressWOW\SEO\Audit\Checks;
 
 use PressWOW\SEO\Audit\Audit_Result;
 use PressWOW\SEO\Audit\Url_Fetcher;
-use PressWOW\SEO\Contracts\Audit_Check_Interface;
 use PressWOW\SEO\Contracts\Language_Provider_Interface;
 
-/**
- * Checks HTML lang attribute, Content-Language header, and hreflang tags.
- */
-class Language_Check implements Audit_Check_Interface {
+class Language_Check extends Abstract_Audit_Check {
 
 	public function __construct(
 		private ?Language_Provider_Interface $language_provider = null,
@@ -42,131 +36,81 @@ class Language_Check implements Audit_Check_Interface {
 	}
 
 	public function run( Url_Fetcher $fetcher, string $url ): Audit_Result {
-		$body    = $fetcher->get_body( $url );
-		$headers = $fetcher->get_headers( $url );
-		$issues  = array();
-		$details = array();
-
+		$body = $fetcher->get_body( $url );
 		if ( '' === $body ) {
-			return new Audit_Result(
-				Audit_Result::STATUS_RED,
-				'<p>' . esc_html__( 'Could not fetch the page to check language configuration.', 'presswow-seo' ) . '</p>'
-			);
+			return $this->fetch_failed( __( 'Could not fetch the page to check language configuration.', 'presswow-seo' ) );
+		}
+
+		$headers   = $fetcher->get_headers( $url );
+		$status    = Audit_Result::STATUS_GREEN;
+		$details   = array();
+		$html_lang = '';
+		$hreflangs = array();
+		$processor = new \WP_HTML_Tag_Processor( $body );
+
+		while ( $processor->next_tag() ) {
+			$tag = $processor->get_tag();
+			if ( 'HTML' === $tag && '' === $html_lang ) {
+				$lang_attr = $processor->get_attribute( 'lang' );
+				if ( is_string( $lang_attr ) ) {
+					$html_lang = trim( $lang_attr );
+				}
+			} elseif ( 'LINK' === $tag ) {
+				$hl   = $processor->get_attribute( 'hreflang' );
+				$href = $processor->get_attribute( 'href' );
+				if ( is_string( $hl ) && is_string( $href ) && ! isset( $hreflangs[ $hl ] ) ) {
+					$hreflangs[ $hl ] = $href;
+				}
+			}
 		}
 
 		// 1. HTML lang attribute.
-		$html_lang = '';
-		if ( preg_match( '/<html[^>]*\slang=["\']([^"\']*)["\']/', $body, $matches ) ) {
-			$html_lang = trim( $matches[1] );
-		}
-
 		if ( '' !== $html_lang ) {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">lang</span> '
-			. sprintf(
-					/* translators: %s: language code */
-				esc_html__( 'HTML lang attribute: %s', 'presswow-seo' ),
-				'<code>' . esc_html( $html_lang ) . '</code>'
-			);
+			/* translators: %s: language code */
+			$details[] = $this->badge_line( 'green', 'lang', sprintf( esc_html__( 'HTML lang attribute: %s', 'presswow-seo' ), $this->code( $html_lang ) ) );
 		} else {
-			$issues[]  = 'no-lang';
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--red">lang</span> '
-			. esc_html__( 'No lang attribute found on the HTML element. This helps search engines and screen readers determine the page language.', 'presswow-seo' );
+			$status    = Audit_Result::STATUS_RED;
+			$details[] = $this->badge_line( 'red', 'lang', esc_html__( 'No lang attribute found on the HTML element. This helps search engines and screen readers determine the page language.', 'presswow-seo' ) );
 		}
 
 		// 2. Content-Language header.
 		$content_lang = $headers['content-language'] ?? '';
-
 		if ( '' !== $content_lang ) {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">Content-Language</span> '
-			. sprintf(
-					/* translators: %s: language code */
-				esc_html__( 'Content-Language header: %s', 'presswow-seo' ),
-				'<code>' . esc_html( $content_lang ) . '</code>'
-			);
+			/* translators: %s: language code */
+			$details[] = $this->badge_line( 'green', 'Content-Language', sprintf( esc_html__( 'Content-Language header: %s', 'presswow-seo' ), $this->code( $content_lang ) ) );
 
-			// Check consistency between HTML lang and Content-Language header.
 			if ( '' !== $html_lang ) {
-				$html_lang_primary    = strtolower( explode( '-', $html_lang )[0] );
-				$content_lang_primary = strtolower( explode( '-', trim( explode( ',', $content_lang )[0] ) )[0] );
-
-				if ( $html_lang_primary !== $content_lang_primary ) {
-					$issues[]  = 'lang-mismatch';
-					$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">' . esc_html__( 'Mismatch', 'presswow-seo' ) . '</span> '
-					. sprintf(
-							/* translators: 1: HTML lang value, 2: Content-Language value */
-						esc_html__( 'HTML lang attribute (%1$s) does not match Content-Language header (%2$s).', 'presswow-seo' ),
-						'<code>' . esc_html( $html_lang ) . '</code>',
-						'<code>' . esc_html( $content_lang ) . '</code>'
-					);
+				$html_primary    = strtolower( explode( '-', $html_lang )[0] );
+				$content_primary = strtolower( explode( '-', trim( explode( ',', $content_lang )[0] ) )[0] );
+				if ( $html_primary !== $content_primary ) {
+					$status = Audit_Result::worst( $status, Audit_Result::STATUS_YELLOW );
+					/* translators: 1: HTML lang value, 2: Content-Language value */
+					$details[] = $this->badge_line( 'yellow', __( 'Mismatch', 'presswow-seo' ), sprintf( esc_html__( 'HTML lang attribute (%1$s) does not match Content-Language header (%2$s).', 'presswow-seo' ), $this->code( $html_lang ), $this->code( $content_lang ) ) );
 				}
 			}
 		}
 
-		// 3. Hreflang tags — find <link> tags with both hreflang and href attributes.
-		$hreflangs = array();
-		preg_match_all( '/<link\s[^>]*hreflang=[^>]*>/i', $body, $link_tags );
-
-		foreach ( $link_tags[0] as $tag ) {
-			if ( preg_match( '/hreflang=["\']([^"\']*)["\']/', $tag, $lang_match )
-				&& preg_match( '/href=["\']([^"\']*)["\']/', $tag, $href_match )
-			) {
-				$lang = $lang_match[1];
-				if ( ! isset( $hreflangs[ $lang ] ) ) {
-					$hreflangs[ $lang ] = $href_match[1];
-				}
-			}
-		}
-
+		// 3. Hreflang tags.
 		$is_multilingual = null !== $this->language_provider && $this->language_provider->is_multilingual();
-
-		if ( ! empty( $hreflangs ) ) {
-			$hreflang_html = sprintf(
-				/* translators: %d: number of hreflang tags */
-				esc_html__( 'Found %d hreflang tag(s):', 'presswow-seo' ),
-				count( $hreflangs )
-			) . '<ul>';
-
-			$has_x_default = false;
-
+		if ( array() !== $hreflangs ) {
+			$items = array();
 			foreach ( $hreflangs as $lang => $href ) {
-				if ( 'x-default' === $lang ) {
-					$has_x_default = true;
-				}
-				$hreflang_html .= '<li><code>' . esc_html( $lang ) . '</code> → ' . esc_html( $href ) . '</li>';
+				$items[] = '<li>' . $this->code( $lang ) . ' → ' . esc_html( $href ) . '</li>';
 			}
-			$hreflang_html .= '</ul>';
-
-			if ( ! $has_x_default && $is_multilingual ) {
-				$issues[]       = 'no-x-default';
+			/* translators: %d: number of hreflang tags */
+			$hreflang_html = sprintf( esc_html__( 'Found %d hreflang tag(s):', 'presswow-seo' ), count( $hreflangs ) ) . '<ul>' . implode( '', $items ) . '</ul>';
+			if ( ! isset( $hreflangs['x-default'] ) && $is_multilingual ) {
+				$status         = Audit_Result::worst( $status, Audit_Result::STATUS_YELLOW );
 				$hreflang_html .= '<p>' . esc_html__( 'Consider adding an x-default hreflang tag for the default language.', 'presswow-seo' ) . '</p>';
 			}
-
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">hreflang</span> ' . $hreflang_html;
+			$details[] = $this->badge_line( 'green', 'hreflang', $hreflang_html );
 		} elseif ( $is_multilingual ) {
-			$issues[]  = 'missing-hreflang';
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--red">hreflang</span> '
-			. esc_html__( 'No hreflang tags found. This is a multilingual site — hreflang tags are important for proper language targeting.', 'presswow-seo' );
+			$status    = Audit_Result::STATUS_RED;
+			$details[] = $this->badge_line( 'red', 'hreflang', esc_html__( 'No hreflang tags found. This is a multilingual site — hreflang tags are important for proper language targeting.', 'presswow-seo' ) );
 		} else {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">hreflang</span> '
-			. esc_html__( 'No hreflang tags found. This is expected for a single-language site.', 'presswow-seo' );
+			$details[] = $this->badge_line( 'green', 'hreflang', esc_html__( 'No hreflang tags found. This is expected for a single-language site.', 'presswow-seo' ) );
 		}
 
-		// Build output HTML.
-		$html = '<ul class="pwseo-audit__detail-list">';
-		foreach ( $details as $detail ) {
-			$html .= '<li>' . $detail . '</li>';
-		}
-		$html .= '</ul>';
-
-		// Determine overall status.
-		if ( in_array( 'no-lang', $issues, true ) || in_array( 'missing-hreflang', $issues, true ) ) {
-			return new Audit_Result( Audit_Result::STATUS_RED, $html );
-		}
-
-		if ( ! empty( $issues ) ) {
-			return new Audit_Result( Audit_Result::STATUS_YELLOW, $html );
-		}
-
-		return new Audit_Result( Audit_Result::STATUS_GREEN, $html );
+		return new Audit_Result( $status, $this->detail_list( $details ) );
 	}
 }

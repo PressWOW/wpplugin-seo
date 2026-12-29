@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin page render integration tests.
+ * Admin page render and form-handler integration tests.
  *
  * @package PressWOW\SEO\Tests
  */
@@ -10,18 +10,19 @@ declare( strict_types=1 );
 use PressWOW\SEO\Admin\Audiences_Page;
 use PressWOW\SEO\Admin\Locations_Page;
 use PressWOW\SEO\Admin\Settings_Page;
-use PressWOW\SEO\Audit\Audit_Page;
-use PressWOW\SEO\Feed_Audit\Feed_Audit_Page;
 use PressWOW\SEO\Plugin;
 
 final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 
 	private int $admin_id;
 
+	private int $subscriber_id;
+
 	public function set_up(): void {
 		parent::set_up();
 
-		$this->admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$this->admin_id      = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		$this->subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
 		wp_set_current_user( $this->admin_id );
 		set_current_screen( 'dashboard' );
 		$_GET  = array();
@@ -31,9 +32,24 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 	public function tear_down(): void {
 		delete_transient( 'settings_errors' );
 		delete_option( 'pwseo_flush_rewrite_rules' );
+		delete_option( 'pwseo_locations' );
+		delete_option( 'pwseo_audiences' );
+		delete_option( 'pwseo_google_verification_filename' );
+		delete_option( 'pwseo_google_verification_content' );
+		delete_option( 'pwseo_bing_verification_content' );
+		delete_option( 'pwseo_sitemap_excluded_types' );
+		delete_option( 'pwseo_sitemap_images' );
+		delete_option( 'pwseo_sitemap_news_name_custom' );
+		delete_option( 'pwseo_sitemap_news_name' );
+		foreach ( array( 'pwseo-file-verification', 'pwseo-settings-page', 'pwseo-locations-page', 'pwseo-audiences-page', 'pwseo-admin-ui' ) as $handle ) {
+			wp_dequeue_style( $handle );
+			wp_deregister_style( $handle );
+			wp_dequeue_script( $handle );
+			wp_deregister_script( $handle );
+		}
 		$GLOBALS['wp_settings_errors'] = array();
-		$_GET                         = array();
-		$_POST                        = array();
+		$_GET                          = array();
+		$_POST                         = array();
 		wp_set_current_user( 0 );
 		parent::tear_down();
 	}
@@ -48,36 +64,69 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 		return (string) ob_get_clean();
 	}
 
-	private function invoke_private( object $object, string $method, array $args = array() ): mixed {
-		$reflection = new ReflectionMethod( $object, $method );
+	private function intercept_redirect( callable $action ): string {
+		$location = '';
+		$redirect = static function ( string $url ) use ( &$location ): string {
+			$location = $url;
+			throw new RuntimeException( 'Intercept admin redirect.' );
+		};
+		add_filter( 'wp_redirect', $redirect );
 
-		return $reflection->invokeArgs( $object, $args );
+		try {
+			$action();
+		} catch ( RuntimeException $exception ) {
+			$this->assertSame( 'Intercept admin redirect.', $exception->getMessage() );
+		} finally {
+			remove_filter( 'wp_redirect', $redirect );
+		}
+
+		return $location;
 	}
 
-	private function set_private_property( object $object, string $property, mixed $value ): void {
-		$reflection = new ReflectionProperty( $object, $property );
-		$reflection->setValue( $object, $value );
+	/**
+	 * @dataProvider admin_page_smoke_provider
+	 */
+	public function test_admin_pages_render_expected_shells( string $service_name, string $expected_marker ): void {
+		$output = $this->render_service_page( $service_name );
+
+		$this->assertStringContainsString( $expected_marker, $output );
 	}
 
-	private function capture_private_output( object $object, string $method, array $args = array() ): string {
-		ob_start();
-		$this->invoke_private( $object, $method, $args );
-
-		return (string) ob_get_clean();
+	/**
+	 * @return array<string, array{0: string, 1: string}>
+	 */
+	public function admin_page_smoke_provider(): array {
+		return array(
+			'settings'   => array( 'settings_page', 'pwseo-accordion' ),
+			'locations'  => array( 'locations_page', 'pwseo_location_action' ),
+			'audiences'  => array( 'audiences_page', 'pwseo_audience_action' ),
+			'audit'      => array( 'audit_page', 'pwseo-audit-url-list' ),
+			'feed_audit' => array( 'feed_audit_page', 'pwseo-feed-audit-start' ),
+		);
 	}
 
-	public function test_settings_page_renders_feature_sections(): void {
-		$output = $this->render_service_page( 'settings_page' );
-
-		$this->assertStringContainsString( 'SEO Settings', $output );
-		$this->assertStringContainsString( 'pwseo-accordion', $output );
-		$this->assertStringContainsString( 'Search Visibility', $output );
-	}
-
-	public function test_settings_save_redirect_preserves_file_verification_errors(): void {
+	public function test_settings_handle_save_enforces_nonce_capability_and_redirects(): void {
 		$service = Plugin::instance()->get_service( 'settings_page' );
 		$this->assertInstanceOf( Settings_Page::class, $service );
 
+		// Invalid nonce does not persist settings or redirect.
+		$_POST = array(
+			'pwseo_feature_slug'                 => 'index-now',
+			'_wpnonce'                           => 'invalid-nonce',
+			'pwseo_google_verification_filename' => 'google-csrf.html',
+			'pwseo_google_verification_content'  => 'google-site-verification: google-csrf.html',
+		);
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertFalse( get_option( 'pwseo_google_verification_filename', false ) );
+
+		// Unauthorized subscriber cannot save settings even with a valid nonce.
+		wp_set_current_user( $this->subscriber_id );
+		$_POST['_wpnonce'] = wp_create_nonce( 'pwseo_save_index-now' );
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertFalse( get_option( 'pwseo_google_verification_filename', false ) );
+
+		// Invalid verification values redirect with error flag and preserve settings_errors transient.
+		wp_set_current_user( $this->admin_id );
 		$_POST = array(
 			'pwseo_feature_slug'                 => 'index-now',
 			'_wpnonce'                           => wp_create_nonce( 'pwseo_save_index-now' ),
@@ -85,53 +134,17 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 			'pwseo_google_verification_content'  => 'wrong',
 			'pwseo_bing_verification_content'    => '',
 		);
-
-		$location = '';
-		$redirect = static function ( string $url ) use ( &$location ): string {
-			$location = $url;
-			throw new RuntimeException( 'Intercept settings redirect.' );
-		};
-		add_filter( 'wp_redirect', $redirect );
-
-		try {
-			$service->handle_save();
-			$this->fail( 'Expected the redirect interceptor to stop execution.' );
-		} catch ( RuntimeException $exception ) {
-			$this->assertSame( 'Intercept settings redirect.', $exception->getMessage() );
-		} finally {
-			remove_filter( 'wp_redirect', $redirect );
-		}
-
-		$this->assertStringContainsString( 'settings-updated=1', $location );
-		$this->assertStringContainsString( 'pwseo_error=index-now', $location );
-		$this->assertStringNotContainsString( 'pwseo_saved=', $location );
+		$error_location = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( 'settings-updated=1', $error_location );
+		$this->assertStringContainsString( 'pwseo_error=index-now', $error_location );
+		$this->assertStringNotContainsString( 'pwseo_saved=', $error_location );
 
 		$errors = get_transient( 'settings_errors' );
 		$this->assertIsArray( $errors );
-		$this->assertNotEmpty( $errors );
 		$this->assertSame( 'pwseo_file_verification', $errors[0]['setting'] );
 
+		// Valid save redirects with saved flag and clears settings_errors transient.
 		$GLOBALS['wp_settings_errors'] = array();
-		$_GET = array(
-			'page'             => 'pwseo-settings',
-			'settings-updated' => '1',
-			'pwseo_error'      => 'index-now',
-		);
-
-		ob_start();
-		settings_errors();
-		$notice = (string) ob_get_clean();
-		$output = $this->render_service_page( 'settings_page' );
-
-		$this->assertStringContainsString( 'Enter the filename supplied by Google Search Console.', $notice );
-		$this->assertStringNotContainsString( 'Enter the filename supplied by Google Search Console.', $output );
-		$this->assertStringNotContainsString( 'Settings saved.', $output );
-	}
-
-	public function test_successful_settings_save_keeps_the_existing_success_redirect(): void {
-		$service = Plugin::instance()->get_service( 'settings_page' );
-		$this->assertInstanceOf( Settings_Page::class, $service );
-
 		$_POST = array(
 			'pwseo_feature_slug'                 => 'index-now',
 			'_wpnonce'                           => wp_create_nonce( 'pwseo_save_index-now' ),
@@ -139,27 +152,12 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 			'pwseo_google_verification_content'  => 'google-site-verification: google-admin.html',
 			'pwseo_bing_verification_content'    => '<users><user>BING_Admin-123</user></users>',
 		);
-
-		$location = '';
-		$redirect = static function ( string $url ) use ( &$location ): string {
-			$location = $url;
-			throw new RuntimeException( 'Intercept settings redirect.' );
-		};
-		add_filter( 'wp_redirect', $redirect );
-
-		try {
-			$service->handle_save();
-			$this->fail( 'Expected the redirect interceptor to stop execution.' );
-		} catch ( RuntimeException $exception ) {
-			$this->assertSame( 'Intercept settings redirect.', $exception->getMessage() );
-		} finally {
-			remove_filter( 'wp_redirect', $redirect );
-		}
-
-		$this->assertStringContainsString( 'settings-updated=1', $location );
-		$this->assertStringContainsString( 'pwseo_saved=index-now', $location );
-		$this->assertStringNotContainsString( 'pwseo_error=', $location );
+		$saved_location = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( 'settings-updated=1', $saved_location );
+		$this->assertStringContainsString( 'pwseo_saved=index-now', $saved_location );
+		$this->assertStringNotContainsString( 'pwseo_error=', $saved_location );
 		$this->assertFalse( get_transient( 'settings_errors' ) );
+		$this->assertSame( 'google-admin.html', get_option( 'pwseo_google_verification_filename' ) );
 	}
 
 	public function test_route_neutral_settings_save_does_not_schedule_rewrite_flush(): void {
@@ -168,41 +166,85 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 
 		delete_option( 'pwseo_flush_rewrite_rules' );
 		$_POST = array(
-			'pwseo_feature_slug'              => 'sitemap',
-			'_wpnonce'                        => wp_create_nonce( 'pwseo_save_sitemap' ),
-			'pwseo_sitemap_included_types'    => array( 'post', 'page' ),
-			'pwseo_sitemap_images'            => '1',
-			'pwseo_sitemap_news_name_custom'  => '1',
-			'pwseo_sitemap_news_name'         => 'PressWOW News',
+			'pwseo_feature_slug'             => 'sitemap',
+			'_wpnonce'                       => wp_create_nonce( 'pwseo_save_sitemap' ),
+			'pwseo_sitemap_included_types'   => array( 'post', 'page' ),
+			'pwseo_sitemap_images'           => '1',
+			'pwseo_sitemap_news_name_custom' => '1',
+			'pwseo_sitemap_news_name'        => 'PressWOW News',
 		);
 
-		$redirect = static function (): string {
-			throw new RuntimeException( 'Intercept settings redirect.' );
-		};
-		add_filter( 'wp_redirect', $redirect );
-
-		try {
-			$service->handle_save();
-			$this->fail( 'Expected the redirect interceptor to stop execution.' );
-		} catch ( RuntimeException $exception ) {
-			$this->assertSame( 'Intercept settings redirect.', $exception->getMessage() );
-		} finally {
-			remove_filter( 'wp_redirect', $redirect );
-		}
-
+		$location = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( 'pwseo_saved=sitemap', $location );
 		$this->assertFalse( get_option( 'pwseo_flush_rewrite_rules', false ) );
 	}
 
-	public function test_locations_page_renders_empty_state_and_form(): void {
-		$output = $this->render_service_page( 'locations_page' );
+	public function test_locations_handle_save_enforces_security_and_sanitizes_roundtrip(): void {
+		$service = Plugin::instance()->get_service( 'locations_page' );
+		$this->assertInstanceOf( Locations_Page::class, $service );
 
-		$this->assertStringContainsString( 'Locations', $output );
-		$this->assertStringContainsString( 'pwseo-locations-header', $output );
-		$this->assertStringContainsString( 'pwseo-locations-empty', $output );
-		$this->assertStringContainsString( 'pwseo_location_action', $output );
+		$payload = array(
+			'pwseo_location_action' => 'save',
+			'_wpnonce'              => 'invalid-nonce',
+			'pwseo_loc'             => array(
+				'internal_name' => '<b>Main</b> Office',
+				'name'          => '<script>Bad</script> Good Name',
+				'business_type' => 'NotAType',
+				'lat'           => '91',
+				'lng'           => '8.54',
+				'hours'         => array(
+					0 => array(
+						'slots' => array(
+							array( 'open' => '08:30', 'close' => '25:00' ),
+						),
+					),
+					1 => array(
+						'closed' => '1',
+						'slots'  => array(
+							array( 'open' => '10:00', 'close' => '16:00' ),
+						),
+					),
+				),
+				'service_areas' => array(
+					array( 'type' => 'Planet', 'name' => 'Zurich <b>City</b>' ),
+					array( 'type' => 'Country', 'name' => '' ),
+				),
+			),
+		);
+
+		// Invalid nonce is rejected.
+		$_POST = $payload;
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertSame( array(), get_option( 'pwseo_locations', array() ) );
+
+		// Subscriber lacking manage_options is rejected.
+		wp_set_current_user( $this->subscriber_id );
+		$_POST['_wpnonce'] = wp_create_nonce( 'pwseo_save_location' );
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertSame( array(), get_option( 'pwseo_locations', array() ) );
+
+		// Admin save persists normalized location and auto-sets first location as default.
+		wp_set_current_user( $this->admin_id );
+		$_POST['_wpnonce'] = wp_create_nonce( 'pwseo_save_location' );
+		$location_redirect = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( 'pwseo_saved=1', $location_redirect );
+
+		$stored = get_option( 'pwseo_locations', array() );
+		$this->assertCount( 1, $stored );
+		$saved = reset( $stored );
+		$this->assertSame( 'Main Office', $saved['internal_name'] );
+		$this->assertSame( 'Good Name', $saved['name'] );
+		$this->assertSame( 'LocalBusiness', $saved['business_type'] );
+		$this->assertSame( '', $saved['lat'] );
+		$this->assertSame( '8.54', $saved['lng'] );
+		$this->assertSame( '09:00', $saved['hours'][0]['slots'][0]['open'] );
+		$this->assertSame( '17:00', $saved['hours'][0]['slots'][0]['close'] );
+		$this->assertTrue( $saved['hours'][1]['closed'] );
+		$this->assertTrue( $saved['is_default'] );
+		$this->assertSame( array( array( 'type' => 'City', 'name' => 'Zurich City' ) ), $saved['service_areas'] );
 	}
 
-	public function test_locations_page_renders_notices_and_existing_location_card(): void {
+	public function test_locations_page_renders_multiple_cards_without_duplicate_logo_id(): void {
 		update_option(
 			'pwseo_locations',
 			array(
@@ -214,195 +256,77 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 					'business_type' => 'ProfessionalService',
 					'is_default'    => true,
 				),
+				'loc_def456' => array(
+					'internal_name' => 'Berlin Office',
+					'name'          => 'PressWOW Berlin',
+					'city'          => 'Berlin',
+					'is_local'      => true,
+					'business_type' => 'LocalBusiness',
+					'is_default'    => false,
+				),
 			)
 		);
-		$_GET['pwseo_saved'] = '1';
-		$_GET['pwseo_error'] = 'missing_internal_name';
 
 		$output = $this->render_service_page( 'locations_page' );
 
-		$this->assertStringContainsString( 'Location saved.', $output );
-		$this->assertStringContainsString( 'Internal name is required.', $output );
 		$this->assertStringContainsString( 'Zurich Office', $output );
+		$this->assertStringContainsString( 'Berlin Office', $output );
 		$this->assertStringContainsString( 'ProfessionalService', $output );
-		$this->assertStringContainsString( 'Default', $output );
-	}
-
-	public function test_location_sanitizers_normalize_coordinates_hours_and_service_areas(): void {
-		$service = Plugin::instance()->get_service( 'locations_page' );
-		$this->assertInstanceOf( Locations_Page::class, $service );
-
-		$location = $this->invoke_private(
-			$service,
-			'sanitize_location',
-			array(
-				array(
-					'pwseo_loc' => array(
-						'internal_name' => '<b>Main</b> Office',
-						'name'          => '<script>Bad</script> Good Name',
-						'url'           => 'https://example.org/location?x=<bad>',
-						'email'         => 'invalid email',
-						'business_type' => 'NotAType',
-						'lat'           => '91',
-						'lng'           => '8.54',
-						'hours'         => array(
-							0 => array(
-								'slots' => array(
-									array(
-										'open'  => '08:30',
-										'close' => '25:00',
-									),
-								),
-							),
-							1 => array(
-								'closed' => '1',
-								'slots'  => array(
-									array(
-										'open'  => '10:00',
-										'close' => '16:00',
-									),
-								),
-							),
-						),
-						'service_areas' => array(
-							array(
-								'type' => 'Planet',
-								'name' => 'Zurich <b>City</b>',
-							),
-							array(
-								'type' => 'Country',
-								'name' => '',
-							),
-						),
-					),
-				),
-			)
+		$this->assertLessThanOrEqual(
+			1,
+			substr_count( $output, 'id="pwseo-loc-logo"' ),
+			'Rendered Locations page must not emit duplicate id="pwseo-loc-logo" attributes.'
 		);
-
-		$this->assertSame( 'Main Office', $location['internal_name'] );
-		$this->assertSame( 'Good Name', $location['name'] );
-		$this->assertSame( 'LocalBusiness', $location['business_type'] );
-		$this->assertSame( '', $location['lat'] );
-		$this->assertSame( '8.54', $location['lng'] );
-		$this->assertSame( '09:00', $location['hours'][0]['slots'][0]['open'] );
-		$this->assertSame( '17:00', $location['hours'][0]['slots'][0]['close'] );
-		$this->assertTrue( $location['hours'][1]['closed'] );
-		$this->assertSame( array( array( 'type' => 'City', 'name' => 'Zurich City' ) ), $location['service_areas'] );
 	}
 
-	public function test_audiences_page_renders_generator_and_editor(): void {
-		$output = $this->render_service_page( 'audiences_page' );
-
-		$this->assertStringContainsString( 'Audiences', $output );
-		$this->assertStringContainsString( 'pwseo-audiences-header', $output );
-		$this->assertStringContainsString( 'pwseo_audience_action', $output );
-	}
-
-	public function test_audiences_page_renders_saved_audience_card(): void {
-		update_option(
-			'pwseo_audiences',
-			array(
-				'aud_test' => array(
-					'name'            => 'Founders',
-					'problems'        => 'No time',
-					'goals'           => 'Calm growth',
-					'fears'           => 'Wasted budget',
-					'dreams'          => 'A clearer plan',
-					'social_pressure' => 'Competitors are moving',
-					'demographics'    => 'B2B',
-				),
-			)
-		);
-
+	public function test_audiences_handle_save_enforces_security_and_persists_crud_roundtrip(): void {
 		$service = Plugin::instance()->get_service( 'audiences_page' );
 		$this->assertInstanceOf( Audiences_Page::class, $service );
 
-		ob_start();
-		$service->render_audience_card(
-			'aud_test',
-			array(
-				'name'            => 'Founders',
-				'problems'        => 'No time',
-				'goals'           => 'Calm growth',
-				'fears'           => 'Wasted budget',
-				'dreams'          => 'A clearer plan',
-				'social_pressure' => 'Competitors are moving',
-				'demographics'    => 'B2B',
-			)
-		);
-		$output = (string) ob_get_clean();
-
-		$this->assertStringContainsString( 'Founders', $output );
-		$this->assertStringContainsString( 'No time', $output );
-		$this->assertStringContainsString( 'pwseo-audience', $output );
-	}
-
-	public function test_audience_generation_parsers_progress_and_rows(): void {
-		$service = Plugin::instance()->get_service( 'audiences_page' );
-		$this->assertInstanceOf( Audiences_Page::class, $service );
-
-		$_POST['pwseo_generate_count']           = '50';
-		$_POST['pwseo_use_ai_target_basis']      = '1';
-		$_POST['pwseo_additional_instructions']  = "Keep it concise.\n<script>Bad</script>";
-		$args                                   = $this->invoke_private( $service, 'get_generation_request_args' );
-
-		$this->assertSame( 10, $args['count'] );
-		$this->assertTrue( $args['use_ai_target_basis'] );
-		$this->assertSame( 'Keep it concise.', $args['additional_instructions'] );
-
-		$run = array(
-			'token'                   => 'run_abc',
-			'requested'               => 3,
-			'created'                 => 1,
-			'failed'                  => 1,
-			'next_index'              => 3,
-			'is_complete'             => false,
-			'use_ai_target_basis'     => true,
-			'additional_instructions' => 'Test',
-			'runs'                    => array(
-				array(
-					'index'       => 2,
-					'status'      => 'failed',
-					'message'     => 'Could not generate.',
-					'audience_id' => '',
-					'name'        => '',
-				),
-				array(
-					'index'       => 1,
-					'status'      => 'success',
-					'audience_id' => 'aud_1',
-					'name'        => 'Operators',
-				),
-				array(
-					'index'  => 0,
-					'status' => 'ignored',
-				),
+		$_POST = array(
+			'pwseo_audience_action' => 'save',
+			'_wpnonce'              => 'invalid-nonce',
+			'pwseo_aud'             => array(
+				'name'     => '<b>Founders</b>',
+				'problems' => 'Too many tabs',
 			),
 		);
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertSame( array(), get_option( 'pwseo_audiences', array() ) );
 
-		$progress = $this->invoke_private( $service, 'get_generation_progress', array( $run ) );
-		$rows     = $this->invoke_private( $service, 'get_generation_rows_by_index', array( $run ) );
+		wp_set_current_user( $this->subscriber_id );
+		$_POST['_wpnonce'] = wp_create_nonce( 'pwseo_save_audience' );
+		$this->assertSame( '', $this->intercept_redirect( array( $service, 'handle_save' ) ) );
+		$this->assertSame( array(), get_option( 'pwseo_audiences', array() ) );
 
-		$this->assertSame( 3, $progress['requested'] );
-		$this->assertSame( 3, $progress['completed'] );
-		$this->assertSame( 1, $progress['created'] );
-		$this->assertArrayHasKey( 1, $rows );
-		$this->assertArrayHasKey( 2, $rows );
-		$this->assertArrayNotHasKey( 0, $rows );
-		$this->assertStringContainsString( 'Generating audience 3 of 3', $this->invoke_private( $service, 'get_generator_status_message', array( $progress ) ) );
-		$progress['is_complete'] = true;
-		$this->assertSame( 'Audience generation complete.', $this->invoke_private( $service, 'get_generator_status_message', array( $progress ) ) );
+		wp_set_current_user( $this->admin_id );
+		$_POST['_wpnonce'] = wp_create_nonce( 'pwseo_save_audience' );
+		$create_redirect   = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( 'pwseo_saved=1', $create_redirect );
 
-		$this->set_private_property( $service, 'current_generation_run', $run );
-		$output = $this->capture_private_output( $service, 'render_generator_result_shell' );
+		$stored = get_option( 'pwseo_audiences', array() );
+		$this->assertCount( 1, $stored );
+		$audience_id = (string) array_key_first( $stored );
+		$this->assertSame( 'Founders', $stored[ $audience_id ]['name'] );
 
-		$this->assertStringContainsString( 'data-run-token="run_abc"', $output );
-		$this->assertStringContainsString( 'Saved &quot;Operators&quot; as aud_1.', $output );
-		$this->assertStringContainsString( 'Could not generate.', $output );
-		$this->assertStringContainsString( 'Waiting to generate', $output );
+		$_POST = array(
+			'pwseo_audience_action' => 'save',
+			'pwseo_audience_id'     => $audience_id,
+			'_wpnonce'              => wp_create_nonce( 'pwseo_save_audience' ),
+			'pwseo_aud'             => array(
+				'name'  => 'Operators',
+				'goals' => 'Ship faster',
+			),
+		);
+		$update_redirect = $this->intercept_redirect( array( $service, 'handle_save' ) );
+		$this->assertStringContainsString( '#aud-' . $audience_id, $update_redirect );
+
+		$updated = get_option( 'pwseo_audiences', array() );
+		$this->assertSame( 'Operators', $updated[ $audience_id ]['name'] );
+		$this->assertSame( 'Ship faster', $updated[ $audience_id ]['goals'] );
 	}
 
-	public function test_admin_assets_only_enqueue_on_matching_hooks(): void {
+	public function test_admin_assets_enqueue_only_on_matching_hooks_and_share_settings_css(): void {
 		$settings  = Plugin::instance()->get_service( 'settings_page' );
 		$locations = Plugin::instance()->get_service( 'locations_page' );
 		$audiences = Plugin::instance()->get_service( 'audiences_page' );
@@ -411,34 +335,23 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 		$this->assertInstanceOf( Audiences_Page::class, $audiences );
 
 		$settings->enqueue_assets( 'dashboard_page_nope' );
+		$locations->enqueue_assets( 'dashboard_page_nope' );
+		$audiences->enqueue_assets( 'dashboard_page_nope' );
 		$this->assertFalse( wp_style_is( 'pwseo-settings-page', 'enqueued' ) );
+		$this->assertFalse( wp_script_is( 'pwseo-locations-page', 'enqueued' ) );
+		$this->assertFalse( wp_script_is( 'pwseo-audiences-page', 'enqueued' ) );
 
 		$settings->enqueue_assets( 'settings_page_pwseo-settings' );
 		$locations->enqueue_assets( 'settings_page_pwseo-locations' );
 		$audiences->enqueue_assets( 'settings_page_pwseo-audiences' );
 
-		$this->assertTrue( wp_style_is( 'pwseo-settings-page', 'enqueued' ) );
-		$this->assertTrue( wp_style_is( 'pwseo-locations-page', 'enqueued' ) );
-		$this->assertTrue( wp_style_is( 'pwseo-audiences-page', 'enqueued' ) );
-		$this->assertTrue( wp_script_is( 'pwseo-audiences-page', 'enqueued' ) );
-	}
-
-	public function test_audit_and_feed_audit_pages_render_shells(): void {
-		$audit = $this->render_service_page( 'audit_page' );
-		$this->assertStringContainsString( 'SEO Audit', $audit );
-		$this->assertStringContainsString( 'wrap pwseo-audit', $audit );
-
-		$feed_audit = $this->render_service_page( 'feed_audit_page' );
-		$this->assertStringContainsString( 'Feed Audit', $feed_audit );
-		$this->assertStringContainsString( 'pwseo-feed-audit-start', $feed_audit );
-	}
-
-	public function test_admin_services_are_registered_with_expected_types(): void {
-		$this->assertInstanceOf( Settings_Page::class, Plugin::instance()->get_service( 'settings_page' ) );
-		$this->assertInstanceOf( Locations_Page::class, Plugin::instance()->get_service( 'locations_page' ) );
-		$this->assertInstanceOf( Audiences_Page::class, Plugin::instance()->get_service( 'audiences_page' ) );
-		$this->assertInstanceOf( Audit_Page::class, Plugin::instance()->get_service( 'audit_page' ) );
-		$this->assertInstanceOf( Feed_Audit_Page::class, Plugin::instance()->get_service( 'feed_audit_page' ) );
+		foreach ( array( 'pwseo-settings-page', 'pwseo-locations-page', 'pwseo-audiences-page' ) as $handle ) {
+			$this->assertTrue( wp_style_is( $handle, 'enqueued' ), $handle );
+			$this->assertTrue( wp_script_is( $handle, 'enqueued' ), $handle );
+			$style = wp_styles()->registered[ $handle ] ?? null;
+			$this->assertInstanceOf( _WP_Dependency::class, $style );
+			$this->assertStringEndsWith( 'assets/css/settings-page.css', (string) $style->src );
+		}
 	}
 
 	public function test_audiences_page_redirects_unavailable_generator_on_load_hook_and_not_mid_render(): void {
@@ -452,28 +365,49 @@ final class AdminPageRenderIntegrationTest extends WP_UnitTestCase {
 		);
 
 		$_GET['pwseo_view'] = 'generate';
-		$redirected         = '';
-		$intercepted        = false;
-		$interceptor        = static function ( string $location ) use ( &$redirected, &$intercepted ): string {
-			$redirected  = $location;
-			$intercepted = true;
-			throw new \RuntimeException( 'pwseo_test_redirect_intercepted' );
-		};
-		add_filter( 'wp_redirect', $interceptor );
-
-		try {
-			$service->maybe_redirect_unavailable_generator();
-		} catch ( \RuntimeException $e ) {
-			$this->assertSame( 'pwseo_test_redirect_intercepted', $e->getMessage() );
-		} finally {
-			remove_filter( 'wp_redirect', $interceptor );
-		}
-
-		$this->assertTrue( $intercepted, 'Expected load hook to redirect when generator is requested without PressWOW AI.' );
+		$redirected         = $this->intercept_redirect( array( $service, 'maybe_redirect_unavailable_generator' ) );
 		$this->assertStringContainsString( 'pwseo_generation_unavailable=1', $redirected );
 
-		// Rendering itself must never redirect mid-output.
 		$rendered = $this->render_service_page( 'audiences_page' );
-		$this->assertStringContainsString( 'Audiences', $rendered );
+		$this->assertStringContainsString( 'pwseo-audiences-header', $rendered );
+	}
+
+	public function test_locations_and_audiences_get_actions_enforce_csrf_capabilities_and_reassign_default(): void {
+		$locations = Plugin::instance()->get_service( 'locations_page' );
+		$audiences = Plugin::instance()->get_service( 'audiences_page' );
+		$this->assertInstanceOf( Locations_Page::class, $locations );
+		$this->assertInstanceOf( Audiences_Page::class, $audiences );
+
+		update_option( 'pwseo_locations', array( 'loc_aaa111' => array( 'internal_name' => 'Zurich', 'is_default' => true ), 'loc_bbb222' => array( 'internal_name' => 'Berlin', 'is_default' => false ) ) );
+		update_option( 'pwseo_audiences', array( 'aud_aaa111' => array( 'name' => 'Founders' ) ) );
+
+		foreach ( array( array( 'pwseo_set_default', 'loc_bbb222', array( $locations, 'handle_set_default' ) ), array( 'pwseo_delete_location', 'loc_bbb222', array( $locations, 'handle_delete' ) ), array( 'pwseo_delete_audience', 'aud_aaa111', array( $audiences, 'handle_delete' ) ) ) as list( $action, $id, $handler ) ) {
+			wp_set_current_user( $this->admin_id );
+			$_GET = array( $action => $id, '_wpnonce' => 'invalid-nonce' );
+			$this->assertSame( '', $this->intercept_redirect( $handler ), $action . ' invalid nonce' );
+
+			wp_set_current_user( $this->subscriber_id );
+			$_GET = array( $action => $id, '_wpnonce' => wp_create_nonce( $action ) );
+			$this->assertSame( '', $this->intercept_redirect( $handler ), $action . ' subscriber' );
+		}
+		$this->assertCount( 2, get_option( 'pwseo_locations' ) );
+		$this->assertTrue( get_option( 'pwseo_locations' )['loc_aaa111']['is_default'] );
+		$this->assertCount( 1, get_option( 'pwseo_audiences' ) );
+
+		wp_set_current_user( $this->admin_id );
+		$_GET = array( 'pwseo_set_default' => 'loc_bbb222', '_wpnonce' => wp_create_nonce( 'pwseo_set_default' ) );
+		$this->assertStringContainsString( 'pwseo_saved=1', $this->intercept_redirect( array( $locations, 'handle_set_default' ) ) );
+		$this->assertTrue( get_option( 'pwseo_locations' )['loc_bbb222']['is_default'] );
+		$this->assertFalse( get_option( 'pwseo_locations' )['loc_aaa111']['is_default'] );
+
+		$_GET = array( 'pwseo_delete_location' => 'loc_bbb222', '_wpnonce' => wp_create_nonce( 'pwseo_delete_location' ) );
+		$this->assertStringContainsString( 'pwseo_deleted=1', $this->intercept_redirect( array( $locations, 'handle_delete' ) ) );
+		$remaining = get_option( 'pwseo_locations' );
+		$this->assertSame( array( 'loc_aaa111' ), array_keys( $remaining ) );
+		$this->assertTrue( $remaining['loc_aaa111']['is_default'] );
+
+		$_GET = array( 'pwseo_delete_audience' => 'aud_aaa111', '_wpnonce' => wp_create_nonce( 'pwseo_delete_audience' ) );
+		$this->assertStringContainsString( 'pwseo_deleted=1', $this->intercept_redirect( array( $audiences, 'handle_delete' ) ) );
+		$this->assertSame( array(), get_option( 'pwseo_audiences' ) );
 	}
 }

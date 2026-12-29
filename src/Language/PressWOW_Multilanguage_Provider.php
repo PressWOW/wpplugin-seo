@@ -14,7 +14,31 @@ use PressWOW\SEO\Contracts\Language_Provider_Interface;
 /** Uses only the documented guarded PressWOW Multi-Language PHP API. */
 final class PressWOW_Multilanguage_Provider implements Language_Provider_Interface {
 
+	/** @var array<int, string>|null */
+	private ?array $active_languages = null;
+
+	public function reset_cache(): void {
+		$this->active_languages = null;
+	}
+
+	public function handle_option_change( mixed $option ): void {
+		if ( is_string( $option ) && str_starts_with( $option, 'pwmlang_' ) ) {
+			$this->active_languages = null;
+		}
+	}
+
 	public function get_active_languages(): array {
+		if ( function_exists( 'has_action' ) && ! has_action( 'switch_blog', array( $this, 'reset_cache' ) ) ) {
+			add_action( 'switch_blog', array( $this, 'reset_cache' ), 10, 0 );
+			foreach ( array( 'added_option', 'updated_option', 'deleted_option' ) as $hook ) {
+				add_action( $hook, array( $this, 'handle_option_change' ), 10, 1 );
+			}
+		}
+
+		if ( null !== $this->active_languages ) {
+			return $this->active_languages;
+		}
+
 		if ( ! function_exists( 'pwmlang_get_languages' ) ) {
 			return array();
 		}
@@ -25,6 +49,8 @@ final class PressWOW_Multilanguage_Provider implements Language_Provider_Interfa
 				$codes[] = $language['code'];
 			}
 		}
+
+		$this->active_languages = $codes;
 
 		return $codes;
 	}
@@ -39,16 +65,19 @@ final class PressWOW_Multilanguage_Provider implements Language_Provider_Interfa
 
 	public function get_language_name( string $locale ): string {
 		$language = $this->get_language_record( $locale );
+
 		return isset( $language['name'] ) && is_string( $language['name'] ) ? $language['name'] : $locale;
 	}
 
 	public function get_language_locale( string $language ): string {
 		$record = $this->get_language_record( $language );
+
 		return isset( $record['locale'] ) && is_string( $record['locale'] ) ? $record['locale'] : '';
 	}
 
 	public function get_language_flag( string $locale ): string {
 		$language = $this->get_language_record( $locale );
+
 		return isset( $language['flag_url'] ) && is_string( $language['flag_url'] ) ? $language['flag_url'] : '';
 	}
 
@@ -64,24 +93,28 @@ final class PressWOW_Multilanguage_Provider implements Language_Provider_Interfa
 		return function_exists( 'pwmlang_get_post_language' ) ? pwmlang_get_post_language( $post_id ) : '';
 	}
 
-	public function get_term_language( int $term_id ): string {
-		return function_exists( 'pwmlang_get_term_language' ) ? pwmlang_get_term_language( $term_id ) : '';
-	}
-
 	public function get_post_type_mode( string $post_type ): string {
 		return function_exists( 'pwmlang_get_post_type_mode' ) ? pwmlang_get_post_type_mode( $post_type ) : 'off';
 	}
 
-	public function get_taxonomy_mode( string $taxonomy ): string {
-		return function_exists( 'pwmlang_get_taxonomy_mode' ) ? pwmlang_get_taxonomy_mode( $taxonomy ) : 'off';
-	}
-
 	public function get_post_translations( int $post_id ): array {
-		return function_exists( 'pwmlang_get_post_translations' ) ? $this->normalize_translation_map( pwmlang_get_post_translations( $post_id ) ) : array();
-	}
+		if ( ! function_exists( 'pwmlang_get_post_translations' ) ) {
+			return array();
+		}
 
-	public function get_term_translations( int $term_id, string $taxonomy ): array {
-		return function_exists( 'pwmlang_get_term_translations' ) ? $this->normalize_translation_map( pwmlang_get_term_translations( $term_id, $taxonomy ) ) : array();
+		$translations = pwmlang_get_post_translations( $post_id );
+		if ( ! is_array( $translations ) ) {
+			return array();
+		}
+
+		$normalized = array();
+		foreach ( $translations as $language => $object_id ) {
+			if ( is_string( $language ) && (int) $object_id > 0 ) {
+				$normalized[ $language ] = (int) $object_id;
+			}
+		}
+
+		return $normalized;
 	}
 
 	public function get_post_translation( int $post_id, string $language ): int {
@@ -100,25 +133,14 @@ final class PressWOW_Multilanguage_Provider implements Language_Provider_Interfa
 		return function_exists( 'pwmlang_get_exact_term_url' ) ? pwmlang_get_exact_term_url( $term_id, $taxonomy ) : '';
 	}
 
-	/**
-	 * @param array<string, mixed> $args Query arguments.
-	 * @return array<string, mixed>
-	 */
 	public function add_language_query_arg( array $args, string $language ): array {
 		$args['language'] = $language;
+
 		return $args;
 	}
 
 	public function with_language( string $language, callable $callback ): mixed {
 		return function_exists( 'pwmlang_with_language' ) ? pwmlang_with_language( $language, $callback ) : $callback();
-	}
-
-	public function with_all_languages( callable $callback ): mixed {
-		return function_exists( 'pwmlang_with_all_languages' ) ? pwmlang_with_all_languages( $callback ) : $callback();
-	}
-
-	public function sync_post_taxonomy_assignments( int $post_id, string $taxonomy, array $term_ids ): void {
-		// Multi-Language observes registered core taxonomy writes itself.
 	}
 
 	/** @return array<string, mixed> */
@@ -128,25 +150,7 @@ final class PressWOW_Multilanguage_Provider implements Language_Provider_Interfa
 		}
 
 		$language = pwmlang_get_language( $code );
+
 		return is_array( $language ) ? $language : array();
-	}
-
-	/**
-	 * @param mixed $translations Translation map.
-	 * @return array<string, int>
-	 */
-	private function normalize_translation_map( mixed $translations ): array {
-		if ( ! is_array( $translations ) ) {
-			return array();
-		}
-
-		$normalized = array();
-		foreach ( $translations as $language => $object_id ) {
-			if ( is_string( $language ) && (int) $object_id > 0 ) {
-				$normalized[ $language ] = (int) $object_id;
-			}
-		}
-
-		return $normalized;
 	}
 }

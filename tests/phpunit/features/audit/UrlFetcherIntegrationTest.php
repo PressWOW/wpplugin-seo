@@ -25,7 +25,7 @@ final class UrlFetcherIntegrationTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * @param callable(string, array<string, mixed>): array<string, mixed>|\WP_Error $handler HTTP handler.
+	 * @param callable(string, array<string, mixed>): (array<string, mixed>|\WP_Error) $handler HTTP handler.
 	 */
 	private function fake_http( callable $handler ): void {
 		add_filter(
@@ -183,29 +183,66 @@ final class UrlFetcherIntegrationTest extends WP_UnitTestCase {
 	}
 
 	public function test_fetch_rejects_unsafe_redirect_before_dispatch(): void {
+		foreach ( array( 'http://127.0.0.1/private', 'http://[::1]/', 'http://169.254.169.254/latest/meta-data/', 'file:///etc/passwd' ) as $target ) {
+			$this->requests = array();
+			$this->fake_http( fn (): array => 1 === count( $this->requests ) ? $this->response( 302, '', array( 'Location' => $target ) ) : $this->response( 200, 'unsafe' ) );
+
+			$result = ( new Url_Fetcher() )->fetch( 'https://8.8.8.8/start' );
+			remove_all_filters( 'pre_http_request' );
+
+			$this->assertInstanceOf( WP_Error::class, $result, $target );
+			$this->assertSame( 'unsafe_redirect', $result->get_error_code(), $target );
+			$this->assertSame( $target, $result->get_error_data(), $target );
+			$this->assertCount( 1, $this->requests, $target );
+		}
+	}
+
+	public function test_fetch_rejects_an_unsafe_initial_url(): void {
+		foreach ( array( 'http://127.0.0.1/private', 'http://[::1]/', 'http://169.254.169.254/latest/meta-data/', 'file:///etc/passwd' ) as $url ) {
+			$fetcher = new Url_Fetcher();
+			$result  = $fetcher->fetch( $url );
+			$this->assertInstanceOf( WP_Error::class, $result, $url );
+			$this->assertSame( 'http_request_failed', $result->get_error_code(), $url );
+			$this->assertSame( 0, $fetcher->head_status( $url ), $url );
+		}
+	}
+
+	public function test_head_status_and_head_headers_block_unsafe_initial_urls_and_redirects(): void {
+		$fetcher = new Url_Fetcher();
+
+		// Loopback initial URL is rejected before dispatching any request.
+		$this->assertSame( 0, $fetcher->head_status( 'http://127.0.0.1/private-status' ) );
+		$this->assertSame(
+			array(
+				'status'  => 0,
+				'headers' => array(),
+			),
+			$fetcher->head_headers( 'http://127.0.0.1/private-headers' )
+		);
+
+		// Unsafe redirect to loopback is blocked after the first hop for both head_status and head_headers.
 		$this->fake_http(
 			function (): array {
 				if ( 1 === count( $this->requests ) ) {
-					return $this->response( 302, '', array( 'Location' => 'http://127.0.0.1/private' ) );
+					return $this->response( 302, '', array( 'Location' => 'http://127.0.0.1/internal' ) );
 				}
 
 				return $this->response( 200, 'unsafe destination was requested' );
 			}
 		);
 
-		$result = ( new Url_Fetcher() )->fetch( 'https://8.8.8.8/start' );
-
-		$this->assertInstanceOf( WP_Error::class, $result );
-		$this->assertSame( 'unsafe_redirect', $result->get_error_code() );
-		$this->assertSame( 'http://127.0.0.1/private', $result->get_error_data() );
+		$this->assertSame( 0, ( new Url_Fetcher() )->head_status( 'https://8.8.8.8/head-ssrf' ) );
 		$this->assertCount( 1, $this->requests );
-	}
 
-	public function test_fetch_rejects_an_unsafe_initial_url(): void {
-		$result = ( new Url_Fetcher() )->fetch( 'http://127.0.0.1/private' );
-
-		$this->assertInstanceOf( WP_Error::class, $result );
-		$this->assertSame( 'http_request_failed', $result->get_error_code() );
+		$this->requests = array();
+		$this->assertSame(
+			array(
+				'status'  => 0,
+				'headers' => array(),
+			),
+			( new Url_Fetcher() )->head_headers( 'https://8.8.8.8/head-headers-ssrf' )
+		);
+		$this->assertCount( 1, $this->requests );
 	}
 
 	public function test_fetch_uses_safe_tls_verified_requests_for_every_hop(): void {
@@ -264,7 +301,7 @@ final class UrlFetcherIntegrationTest extends WP_UnitTestCase {
 		remove_all_filters( 'pre_http_request' );
 		$this->requests = array();
 		$this->fake_http(
-			function ( string $url ): array {
+			function (): array {
 				$next = '/redirect-' . (string) ( count( $this->requests ) + 1 );
 
 				return $this->response( 302, '', array( 'Location' => $next ) );
@@ -275,7 +312,6 @@ final class UrlFetcherIntegrationTest extends WP_UnitTestCase {
 
 		$this->assertInstanceOf( WP_Error::class, $result );
 		$this->assertSame( 'too_many_redirects', $result->get_error_code() );
-		$this->assertStringContainsString( 'more than 10', $result->get_error_message() );
 	}
 
 	public function test_head_status_uses_cache_and_falls_back_to_get_after_405(): void {

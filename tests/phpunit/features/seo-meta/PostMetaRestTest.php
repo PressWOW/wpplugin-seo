@@ -12,6 +12,23 @@ use PressWOW\SEO\Plugin;
 
 final class PostMetaRestTest extends WP_UnitTestCase {
 
+	/** @var array<int, string> */
+	private const META_KEYS = array(
+		'_pwseo_title',
+		'_pwseo_keywords',
+		'_pwseo_description',
+		'_pwseo_noindex',
+		'_pwseo_nofollow',
+		'_pwseo_audiences',
+		'_pwseo_audience_awareness',
+		'_pwseo_schema_types',
+		'_pwseo_schema_data',
+		'_pwseo_schema_author_source',
+		'_pwseo_schema_author_name',
+		'_pwseo_schema_author_url',
+		'_pwseo_schema_author_image',
+	);
+
 	private ?WP_REST_Server $server = null;
 
 	public function set_up(): void {
@@ -29,6 +46,10 @@ final class PostMetaRestTest extends WP_UnitTestCase {
 	public function tear_down(): void {
 		global $wp_rest_server;
 
+		if ( post_type_exists( 'pwseo_rest_book' ) ) {
+			unregister_post_type( 'pwseo_rest_book' );
+		}
+		delete_option( 'pwseo_audiences' );
 		$wp_rest_server = null;
 		$this->server   = null;
 
@@ -56,29 +77,57 @@ final class PostMetaRestTest extends WP_UnitTestCase {
 	public function test_seo_meta_keys_are_registered_for_rest(): void {
 		$registered = get_registered_meta_keys( 'post' );
 
-		foreach (
-			array(
-				'_pwseo_title',
-				'_pwseo_keywords',
-				'_pwseo_description',
-				'_pwseo_noindex',
-				'_pwseo_nofollow',
-				'_pwseo_audiences',
-				'_pwseo_audience_awareness',
-				'_pwseo_schema_type',
-				'_pwseo_schema_types',
-				'_pwseo_schema_data',
-				'_pwseo_schema_author_source',
-				'_pwseo_schema_author_name',
-				'_pwseo_schema_author_url',
-				'_pwseo_schema_author_image',
-			) as $meta_key
-		) {
+		foreach ( self::META_KEYS as $meta_key ) {
 			$this->assertArrayHasKey( $meta_key, $registered );
 			$this->assertNotEmpty( $registered[ $meta_key ]['show_in_rest'] );
 		}
 
 		$this->assertTrue( post_type_supports( 'post', 'custom-fields' ) );
+	}
+
+	public function test_cpt_registered_at_init_priority_10_gets_custom_fields_and_rest_meta(): void {
+		$loader   = Plugin::instance()->get_service( 'feature_loader' );
+		$seo_meta = $loader instanceof Feature_Loader ? $loader->get_feature( 'seo-meta' ) : null;
+		$this->assertIsObject( $seo_meta );
+
+		$priority = has_action( 'init', array( $seo_meta, 'register_meta' ) );
+		$this->assertIsInt( $priority );
+		$this->assertGreaterThan( 10, $priority );
+
+		register_post_type(
+			'pwseo_rest_book',
+			array(
+				'public'       => true,
+				'show_in_rest' => true,
+				'rest_base'    => 'pwseo_rest_books',
+				'supports'     => array( 'title', 'editor' ),
+			)
+		);
+		$this->assertFalse( post_type_supports( 'pwseo_rest_book', 'custom-fields' ) );
+
+		$seo_meta->register_meta();
+		$this->assertTrue( post_type_supports( 'pwseo_rest_book', 'custom-fields' ) );
+
+		global $wp_rest_server;
+		$wp_rest_server = new WP_REST_Server();
+		do_action( 'rest_api_init' );
+
+		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin_id );
+		$book_id = self::factory()->post->create(
+			array(
+				'post_type'   => 'pwseo_rest_book',
+				'post_status' => 'publish',
+				'post_title'  => 'Book Title',
+			)
+		);
+
+		$request = new WP_REST_Request( 'PUT', '/wp/v2/pwseo_rest_books/' . $book_id );
+		$request->set_body_params( array( 'meta' => array( '_pwseo_title' => 'Book SEO Title' ) ) );
+		$response = rest_do_request( $request );
+
+		$this->assertSame( 200, $response->get_status(), wp_json_encode( $response->get_data() ) );
+		$this->assertSame( 'Book SEO Title', get_post_meta( $book_id, '_pwseo_title', true ) );
 	}
 
 	public function test_rest_update_saves_and_sanitizes_seo_meta(): void {
@@ -124,15 +173,13 @@ final class PostMetaRestTest extends WP_UnitTestCase {
 		);
 
 		$response = rest_do_request( $request );
-		$data     = $response->get_data();
-
-		$this->assertSame( 200, $response->get_status(), wp_json_encode( $data ) );
+		$this->assertSame( 200, $response->get_status(), wp_json_encode( $response->get_data() ) );
 		$this->assertSame( 'REST SEO Title', get_post_meta( $post_id, '_pwseo_title', true ) );
 		$this->assertSame( "alpha, beta\ngamma", get_post_meta( $post_id, '_pwseo_keywords', true ) );
 		$this->assertSame( "REST Description\nSecond line", get_post_meta( $post_id, '_pwseo_description', true ) );
 		$this->assertTrue( (bool) get_post_meta( $post_id, '_pwseo_noindex', true ) );
 		$this->assertFalse( (bool) get_post_meta( $post_id, '_pwseo_nofollow', true ) );
-		$this->assertSame( array(), get_post_meta( $post_id, '_pwseo_audiences', true ), 'Unknown audience IDs must not persist without matching audience settings.' );
+		$this->assertSame( array(), get_post_meta( $post_id, '_pwseo_audiences', true ) );
 		$this->assertSame( array( 'problem-aware', 'product-aware' ), get_post_meta( $post_id, '_pwseo_audience_awareness', true ) );
 		$this->assertSame( array( 'Product' ), get_post_meta( $post_id, '_pwseo_schema_types', true ) );
 		$this->assertSame(
@@ -178,7 +225,7 @@ final class PostMetaRestTest extends WP_UnitTestCase {
 		$this->assertSame( array( 'aud_1', 'aud_2' ), get_post_meta( $post_id, '_pwseo_audiences', true ) );
 	}
 
-	public function test_all_14_post_meta_auth_callbacks_enforce_per_post_edit_capability(): void {
+	public function test_all_post_meta_auth_callbacks_enforce_per_post_edit_capability(): void {
 		$registered    = get_registered_meta_keys( 'post' );
 		$author_a_id   = self::factory()->user->create( array( 'role' => 'author' ) );
 		$author_b_id   = self::factory()->user->create( array( 'role' => 'author' ) );
@@ -197,26 +244,9 @@ final class PostMetaRestTest extends WP_UnitTestCase {
 			)
 		);
 
-		$meta_keys = array(
-			'_pwseo_title',
-			'_pwseo_keywords',
-			'_pwseo_description',
-			'_pwseo_noindex',
-			'_pwseo_nofollow',
-			'_pwseo_audiences',
-			'_pwseo_audience_awareness',
-			'_pwseo_schema_type',
-			'_pwseo_schema_types',
-			'_pwseo_schema_data',
-			'_pwseo_schema_author_source',
-			'_pwseo_schema_author_name',
-			'_pwseo_schema_author_url',
-			'_pwseo_schema_author_image',
-		);
+		$this->assertCount( 13, self::META_KEYS );
 
-		$this->assertCount( 14, $meta_keys );
-
-		foreach ( $meta_keys as $meta_key ) {
+		foreach ( self::META_KEYS as $meta_key ) {
 			$this->assertArrayHasKey( $meta_key, $registered );
 			$auth_callback = $registered[ $meta_key ]['auth_callback'] ?? null;
 			$this->assertIsCallable( $auth_callback, $meta_key );

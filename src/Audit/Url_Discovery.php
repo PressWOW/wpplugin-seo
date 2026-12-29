@@ -21,46 +21,42 @@ class Url_Discovery {
 	) {}
 
 	/**
-	 * Get all discoverable root URLs grouped by type.
-	 *
-	 * @return array<array{url: string, label: string, type: string}>
+	 * @return array<int, array{url: string, label: string, type: string}>
 	 */
 	public function get_urls(): array {
-		$urls = array();
-
-		$urls = array_merge( $urls, $this->get_homepage_urls() );
-		$urls = array_merge( $urls, $this->get_page_urls() );
-		$urls = array_merge( $urls, $this->get_post_type_archive_urls() );
-		$urls = array_merge( $urls, $this->get_standard_urls() );
-
-		return $urls;
+		return array_merge(
+			$this->get_homepage_urls(),
+			$this->get_page_urls(),
+			$this->get_post_type_archive_urls(),
+			$this->get_standard_urls()
+		);
 	}
 
 	/**
-	 * Get homepage URLs including active language variants.
-	 *
-	 * @return array<array{url: string, label: string, type: string}>
+	 * @return array<int, array{url: string, label: string, type: string}>
 	 */
 	private function get_homepage_urls(): array {
-		$urls = array();
+		if ( null === $this->language_provider || ! $this->language_provider->is_multilingual() ) {
+			return array(
+				array(
+					'url'   => home_url( '/' ),
+					'label' => __( 'Homepage', 'presswow-seo' ),
+					'type'  => 'homepage',
+				),
+			);
+		}
 
-		if ( null !== $this->language_provider
-			&& $this->language_provider->is_multilingual()
-		) {
-			// Add root / URL.
-			$urls[] = array(
+		$urls = array(
+			array(
 				'url'   => home_url( '/' ),
 				'label' => __( 'Homepage (root)', 'presswow-seo' ),
 				'type'  => 'homepage',
-			);
+			),
+		);
 
-			$languages = $this->language_provider->get_active_languages();
-
-			foreach ( $languages as $lang ) {
-				$home = $this->language_provider->get_language_home_url( $lang );
-				if ( '' === $home ) {
-					continue;
-				}
+		foreach ( $this->language_provider->get_active_languages() as $lang ) {
+			$home = $this->language_provider->get_language_home_url( $lang );
+			if ( '' !== $home ) {
 				$urls[] = array(
 					'url'   => $home,
 					/* translators: %s: language code */
@@ -68,109 +64,78 @@ class Url_Discovery {
 					'type'  => 'homepage',
 				);
 			}
-		} else {
-			$urls[] = array(
-				'url'   => home_url( '/' ),
-				'label' => __( 'Homepage', 'presswow-seo' ),
-				'type'  => 'homepage',
-			);
 		}
 
 		return $urls;
 	}
 
 	/**
-	 * Get published top-level page URLs.
-	 *
-	 * @return array<array{url: string, label: string, type: string}>
+	 * @return array<int, array{url: string, label: string, type: string}>
 	 */
 	private function get_page_urls(): array {
-		$urls          = array();
 		$query_args    = array(
 			'parent'      => 0,
 			'post_status' => 'publish',
 			'sort_column' => 'menu_order,post_title',
 			'number'      => 50,
 		);
-		$pages         = get_pages( $query_args );
-		$page_contexts = array_map(
-			static fn( \WP_Post $page ): array => array(
-				'page'     => $page,
-				'language' => '',
-			),
-			$pages
-		);
+		$provider      = $this->language_provider;
+		$page_contexts = array();
 
-		$language_provider = $this->language_provider;
-		if ( null !== $language_provider
-			&& $language_provider->is_multilingual()
-		) {
-			$page_contexts = array();
-			foreach ( $language_provider->get_active_languages() as $language ) {
-				$language_pages = $language_provider->with_language(
+		if ( null !== $provider && $provider->is_multilingual() ) {
+			foreach ( $provider->get_active_languages() as $language ) {
+				$pages = $provider->with_language(
 					$language,
-					fn(): array => get_pages( $language_provider->add_language_query_arg( $query_args, $language ) )
+					static function () use ( $provider, $query_args, $language ): array {
+						$result = get_pages( $provider->add_language_query_arg( $query_args, $language ) );
+
+						return is_array( $result ) ? $result : array();
+					}
 				);
-				foreach ( $language_pages as $page ) {
+				foreach ( $pages as $page ) {
 					$page_contexts[] = array(
 						'page'     => $page,
 						'language' => $language,
 					);
 				}
 			}
+		} else {
+			$pages = get_pages( $query_args );
+			foreach ( is_array( $pages ) ? $pages : array() as $page ) {
+				$page_contexts[] = array(
+					'page'     => $page,
+					'language' => '',
+				);
+			}
 		}
 
-		if ( ! $page_contexts ) {
-			return $urls;
-		}
-
-		// Exclude the page set as front page (already covered by homepage).
 		$front_page_id = (int) get_option( 'page_on_front' );
+		$urls          = array();
 
-		foreach ( $page_contexts as $page_context ) {
-			$page     = $page_context['page'];
-			$language = $page_context['language'];
+		foreach ( $page_contexts as $context ) {
+			$page = $context['page'];
 			if ( $front_page_id === $page->ID ) {
 				continue;
 			}
+			$resolve = static fn(): string => null !== $provider ? $provider->get_exact_post_url( $page->ID ) : (string) get_permalink( $page );
+			$url     = ( '' !== $context['language'] && null !== $provider )
+			? $provider->with_language( $context['language'], $resolve )
+			: $resolve();
 
-			$url = $this->get_page_url_in_language( $page, $language );
-
-			if ( '' === $url ) {
-				continue;
+			if ( '' !== $url ) {
+				$urls[ $url ] = array(
+					'url'   => $url,
+					'label' => $page->post_title,
+					'type'  => 'page',
+				);
 			}
-
-			$urls[ $url ] = array(
-				'url'   => $url,
-				'label' => $page->post_title,
-				'type'  => 'page',
-			);
 		}
 
 		return array_values( $urls );
 	}
 
-	private function get_page_url( \WP_Post $page ): string {
-		if ( null !== $this->language_provider ) {
-			return $this->language_provider->get_exact_post_url( $page->ID );
-		}
-
-		$url = get_permalink( $page );
-		return $url;
-	}
-
-	private function get_page_url_in_language( \WP_Post $page, string $language ): string {
-		if ( '' !== $language && null !== $this->language_provider ) {
-			return $this->language_provider->with_language( $language, fn(): string => $this->get_page_url( $page ) );
-		}
-
-		return $this->get_page_url( $page );
-	}
-
 	/**
-	 * Get public custom post type archive URLs.
-	 *
-	 * @return array<array{url: string, label: string, type: string}>
+	 * @return array<int, array{url: string, label: string, type: string}>
 	 */
 	private function get_post_type_archive_urls(): array {
 		$urls       = array();
@@ -185,48 +150,34 @@ class Url_Discovery {
 
 		foreach ( $post_types as $post_type ) {
 			$archive_url = get_post_type_archive_link( $post_type->name );
-
-			if ( ! $archive_url ) {
-				continue;
-			}
-
-			$urls[] = array(
-				'url'   => $archive_url,
-				'label' => sprintf(
+			if ( $archive_url ) {
+				$urls[] = array(
+					'url'   => $archive_url,
 					/* translators: %s: post type label */
-					__( '%s Archive', 'presswow-seo' ),
-					$post_type->label
-				),
-				'type'  => 'archive',
-			);
+					'label' => sprintf( __( '%s Archive', 'presswow-seo' ), $post_type->label ),
+					'type'  => 'archive',
+				);
+			}
 		}
 
 		return $urls;
 	}
 
 	/**
-	 * Get standard WordPress URLs worth auditing.
-	 *
-	 * @return array<array{url: string, label: string, type: string}>
+	 * @return array<int, array{url: string, label: string, type: string}>
 	 */
 	private function get_standard_urls(): array {
-		$urls = array();
-
-		// Blog page if using static front page.
 		$page_for_posts = (int) get_option( 'page_for_posts' );
+		$blog_url       = $page_for_posts ? get_permalink( $page_for_posts ) : false;
 
-		if ( $page_for_posts ) {
-			$blog_url = get_permalink( $page_for_posts );
-
-			if ( $blog_url ) {
-				$urls[] = array(
-					'url'   => $blog_url,
-					'label' => __( 'Blog Page', 'presswow-seo' ),
-					'type'  => 'standard',
-				);
-			}
-		}
-
-		return $urls;
+		return $blog_url
+		? array(
+			array(
+				'url'   => $blog_url,
+				'label' => __( 'Blog Page', 'presswow-seo' ),
+				'type'  => 'standard',
+			),
+		)
+		: array();
 	}
 }

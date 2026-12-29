@@ -1,13 +1,7 @@
 /**
- * Details FAQ block — editor extension.
+ * Details FAQ block — non-destructive core/details editor extension.
  *
- * Extends core/details with two attributes:
- *  - pwseoIsFaqQuestion: marks the block as a FAQ schema item.
- *  - pwseoSummaryDecorator: wraps the summary visually as h2/h3/h4 in the editor.
- *
- * Strategy: keep WordPress core's native core/details edit implementation intact
- * via an editor.BlockEdit higher-order component so core's ToolsPanel settings,
- * Name attribute, and summary editing continue working seamlessly.
+ * @package
  */
 
 import { addFilter } from '@wordpress/hooks';
@@ -22,72 +16,64 @@ import { createHigherOrderComponent } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
 
 const BLOCK_NAME = 'core/details';
-
+const LEVELS = [ 'h2', 'h3', 'h4' ];
 const DECORATOR_OPTIONS = [
-	{ label: __( 'None', 'presswow-seo' ), value: 'none', icon: 'minus' },
-	{ label: __( 'H2', 'presswow-seo' ), value: 'h2', icon: 'heading' },
-	{ label: __( 'H3', 'presswow-seo' ), value: 'h3', icon: 'heading' },
-	{ label: __( 'H4', 'presswow-seo' ), value: 'h4', icon: 'heading' },
+	{ label: __( 'None', 'presswow-seo' ), value: 'none' },
+	...LEVELS.map( ( level ) => ( {
+		label: level.toUpperCase(),
+		value: level,
+	} ) ),
 ];
 
-// Map decorator value -> CSS class applied to the block wrapper in the editor.
-const DECORATOR_CLASS_MAP = {
-	h2: 'pwseo-summary-decorator--h2',
-	h3: 'pwseo-summary-decorator--h3',
-	h4: 'pwseo-summary-decorator--h4',
-};
-
-/**
- * Step 1 — Register custom FAQ attributes on core/details without overriding
- * WordPress core's edit or save implementations.
- */
-addFilter(
-	'blocks.registerBlockType',
-	'presswow-seo/details-faq-attributes',
-	( settings, name ) => {
-		if ( name !== BLOCK_NAME ) {
-			return settings;
-		}
-
-		return {
-			...settings,
-			attributes: {
-				...settings.attributes,
-				pwseoIsFaqQuestion: {
-					type: 'boolean',
-					default: false,
-				},
-				pwseoSummaryDecorator: {
-					type: 'string',
-					default: 'none',
-				},
-			},
-		};
-	}
+const HeadingIcon = (
+	<svg
+		xmlns="http://www.w3.org/2000/svg"
+		viewBox="0 0 24 24"
+		width="24"
+		height="24"
+		style={ { fill: 'none', stroke: 'currentColor' } }
+		strokeWidth="2"
+		strokeLinecap="round"
+		strokeLinejoin="round"
+		aria-hidden="true"
+		focusable="false"
+	>
+		<path d="M6 12h12M6 20V4m12 16V4" />
+	</svg>
 );
 
-/**
- * Step 2 — Augment core/details via editor.BlockEdit HOC while preserving
- * core's native DetailsEdit component and inspector controls.
- */
-const withDetailsFaqControls = createHigherOrderComponent( ( BlockEdit ) => {
-	return ( props ) => {
+const registerFaqAttributes = ( settings, name ) =>
+	name !== BLOCK_NAME
+		? settings
+		: {
+				...settings,
+				attributes: {
+					...settings.attributes,
+					pwseoIsFaqQuestion: { type: 'boolean', default: false },
+					pwseoSummaryDecorator: { type: 'string', default: 'none' },
+				},
+			};
+
+const withDetailsFaqControls = createHigherOrderComponent(
+	( BlockEdit ) => ( props ) => {
 		if ( props.name !== BLOCK_NAME ) {
 			return <BlockEdit { ...props } />;
 		}
-
 		const { attributes, setAttributes } = props;
-		const { pwseoIsFaqQuestion, pwseoSummaryDecorator } = attributes;
-		const activeDecorator = pwseoSummaryDecorator || 'none';
+		const active = attributes.pwseoSummaryDecorator || 'none';
+		const controls = DECORATOR_OPTIONS.map( ( { label, value } ) => ( {
+			title: label,
+			isActive: active === value,
+			onClick: () => setAttributes( { pwseoSummaryDecorator: value } ),
+		} ) );
 
 		return (
 			<>
 				<BlockEdit { ...props } />
-
 				<InspectorControls>
 					<PanelBody
 						title={ __( 'FAQ Schema', 'presswow-seo' ) }
-						initialOpen={ true }
+						initialOpen
 					>
 						<ToggleControl
 							label={ __(
@@ -98,80 +84,63 @@ const withDetailsFaqControls = createHigherOrderComponent( ( BlockEdit ) => {
 								'Adds this Details block to the page FAQ schema.',
 								'presswow-seo'
 							) }
-							checked={ !! pwseoIsFaqQuestion }
-							onChange={ ( value ) =>
-								setAttributes( { pwseoIsFaqQuestion: value } )
+							checked={ Boolean( attributes.pwseoIsFaqQuestion ) }
+							onChange={ ( val ) =>
+								setAttributes( { pwseoIsFaqQuestion: val } )
 							}
 						/>
 					</PanelBody>
 				</InspectorControls>
-
 				<BlockControls>
 					<ToolbarGroup>
 						<ToolbarDropdownMenu
-							icon="heading"
+							icon={ HeadingIcon }
 							label={ __(
 								'Summary heading level',
 								'presswow-seo'
 							) }
 							text={
-								activeDecorator === 'none'
-									? ''
-									: activeDecorator.toUpperCase()
+								active === 'none' ? '' : active.toUpperCase()
 							}
-							controls={ DECORATOR_OPTIONS.map( ( option ) => ( {
-								title: option.label,
-								isActive: activeDecorator === option.value,
-								onClick: () =>
-									setAttributes( {
-										pwseoSummaryDecorator: option.value,
-									} ),
-							} ) ) }
+							controls={ controls }
 						/>
 					</ToolbarGroup>
 				</BlockControls>
 			</>
 		);
-	};
-}, 'withDetailsFaqControls' );
+	},
+	'withDetailsFaqControls'
+);
 
+const withDecoratorClass = createHigherOrderComponent(
+	( BlockListBlock ) => ( props ) => {
+		const dec = props.attributes?.pwseoSummaryDecorator;
+		if ( props.name !== BLOCK_NAME || ! LEVELS.includes( dec ) ) {
+			return <BlockListBlock { ...props } />;
+		}
+		const cls = `pwseo-summary-decorator--${ dec }`;
+		return (
+			<BlockListBlock
+				{ ...props }
+				className={
+					props.className ? `${ props.className } ${ cls }` : cls
+				}
+			/>
+		);
+	},
+	'withDecoratorClass'
+);
+
+addFilter(
+	'blocks.registerBlockType',
+	'presswow-seo/details-faq-attributes',
+	registerFaqAttributes
+);
 addFilter(
 	'editor.BlockEdit',
 	'presswow-seo/details-faq-controls',
 	withDetailsFaqControls
 );
-
-/**
- * Step 3 — Apply the decorator class to the editor wrapper element only.
- *
- * Using editor.BlockListBlock keeps the class out of `attributes.className`
- * so legacy saved blocks and clean core/details markup remain unaffected.
- */
-const withDecoratorClass = createHigherOrderComponent( ( BlockListBlock ) => {
-	return ( props ) => {
-		if ( props.name !== BLOCK_NAME ) {
-			return <BlockListBlock { ...props } />;
-		}
-
-		const decoratorClass =
-			DECORATOR_CLASS_MAP[ props.attributes?.pwseoSummaryDecorator ] ??
-			'';
-
-		if ( ! decoratorClass ) {
-			return <BlockListBlock { ...props } />;
-		}
-
-		return (
-			<BlockListBlock
-				{ ...props }
-				className={ [ props.className, decoratorClass ]
-					.filter( Boolean )
-					.join( ' ' ) }
-			/>
-		);
-	};
-}, 'withDecoratorClass' );
-
 addFilter(
 	'editor.BlockListBlock',
 	'presswow-seo/details-faq-decorator-class',

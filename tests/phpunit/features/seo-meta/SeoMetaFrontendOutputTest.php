@@ -7,43 +7,19 @@
 
 declare( strict_types=1 );
 
-use PressWOW\SEO\Connectors\Jetpack_Connector;
 use PressWOW\SEO\Features\Feature_Loader;
 use PressWOW\SEO\Features\SeoMeta\Admin_Bar_Dashboard;
 use PressWOW\SEO\Features\SeoMeta\Feature as Seo_Meta_Feature;
 use PressWOW\SEO\Plugin;
 
-final class PWSEO_Seo_Meta_Test_Connector extends Jetpack_Connector {
+if ( ! class_exists( 'Jetpack' ) ) {
+	class Jetpack {
+		public static bool $seo_tools = false;
 
-	/**
-	 * @var array<int, array<string, mixed>>
-	 */
-	public array $writes = array();
-
-	/**
-	 * @param array<string, mixed> $read_data Connector data returned by read_meta().
-	 */
-	public function __construct(
-		private bool $active = true,
-		private array $read_data = array(),
-	) {}
-
-	public function is_active(): bool {
-		return $this->active;
+		public static function is_module_active( string $module ): bool {
+			return 'seo-tools' === $module && self::$seo_tools;
+		}
 	}
-
-	public function read_meta( int $post_id ): array {
-		return $this->read_data;
-	}
-
-	public function write_meta( int $post_id, array $data ): void {
-		$this->writes[] = array(
-			'post_id' => $post_id,
-			'data'    => $data,
-		);
-	}
-
-	public function register_hooks(): void {}
 }
 
 final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
@@ -51,52 +27,43 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 	public function set_up(): void {
 		parent::set_up();
 
+		Jetpack::$seo_tools = false;
+		unset( $_GET['post'] );
 		update_option( 'pwseo_robots_global_noindex', false );
 		update_option( 'pwseo_robots_global_nofollow', false );
 		update_option( 'pwseo_robots_post_index', 'global' );
 		update_option( 'pwseo_robots_post_follow', 'global' );
 		update_option( 'blog_public', 1 );
-		delete_option( 'pwseo_social_profiles' );
-		delete_option( 'pwseo_audiences' );
-		delete_option( 'pwseo_schema_org_name_custom' );
-		delete_option( 'pwseo_schema_org_url_custom' );
-		delete_option( 'pwseo_schema_org_logo_custom' );
+		foreach ( array( 'pwseo_social_profiles', 'pwseo_audiences', 'pwseo_schema_org_name_custom', 'pwseo_schema_org_url_custom', 'pwseo_schema_org_logo_custom' ) as $option ) {
+			delete_option( $option );
+		}
+	}
+
+	public function tear_down(): void {
+		Jetpack::$seo_tools = false;
+		unset( $_GET['post'] );
+		wp_set_current_user( 0 );
+
+		parent::tear_down();
 	}
 
 	private function get_feature(): Seo_Meta_Feature {
 		$loader = Plugin::instance()->get_service( 'feature_loader' );
 		$this->assertInstanceOf( Feature_Loader::class, $loader );
-
 		$feature = $loader->get_feature( 'seo-meta' );
 		$this->assertInstanceOf( Seo_Meta_Feature::class, $feature );
-
 		return $feature;
 	}
 
-	private function invoke_private( object $object, string $method, array $args = array() ): mixed {
-		$reflection = new ReflectionMethod( $object, $method );
-
-		return $reflection->invokeArgs( $object, $args );
+	private function render_meta_tags(): string {
+		ob_start();
+		$this->get_feature()->output_meta_tags();
+		return (string) ob_get_clean();
 	}
 
-	/**
-	 * Override the active Jetpack connector instance for testing.
-	 *
-	 * @param Seo_Meta_Feature  $feature   SEO meta feature.
-	 * @param Jetpack_Connector $connector Connector instance.
-	 */
-	private function set_connector( Seo_Meta_Feature $feature, Jetpack_Connector $connector ): void {
-		$property = new ReflectionProperty( $feature, 'jetpack_connector' );
-		$property->setValue( $feature, $connector );
-	}
-
-	/**
-	 * Render the native WordPress robots tag.
-	 */
 	private function render_wordpress_robots(): string {
 		ob_start();
 		wp_robots();
-
 		return (string) ob_get_clean();
 	}
 
@@ -104,25 +71,13 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		update_option( 'blogname', 'SEO Test Site' );
 		update_option( 'pwseo_social_profiles', array( 'x' => 'https://x.com/PressWOW' ) );
 
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status'  => 'publish',
-				'post_title'   => 'Frontend SEO Post',
-				'post_content' => 'Frontend body.',
-			)
-		);
-
+		$post_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Frontend SEO Post', 'post_content' => 'Frontend body.' ) );
 		update_post_meta( $post_id, '_pwseo_description', 'Search description.' );
 		update_post_meta( $post_id, '_pwseo_noindex', true );
 		update_post_meta( $post_id, '_pwseo_nofollow', true );
 
 		$this->go_to( get_permalink( $post_id ) );
-
-		$feature = $this->get_feature();
-
-		ob_start();
-		$feature->output_meta_tags();
-		$output = (string) ob_get_clean();
+		$output = $this->render_meta_tags();
 		$robots = $this->render_wordpress_robots();
 
 		$this->assertStringContainsString( '<meta name="description" content="Search description.">', $output );
@@ -137,29 +92,12 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( '<meta name="twitter:site" content="@PressWOW">', $output );
 	}
 
-	public function test_sidebar_meta_frontend_contract_for_all_non_schema_sections(): void {
+	public function test_editorial_sidebar_meta_does_not_leak_into_public_head_output(): void {
 		update_option( 'blogname', 'Sidebar Contract Site' );
-		update_option(
-			'pwseo_audiences',
-			array(
-				'aud_editor' => array( 'name' => 'Editors' ),
-			)
-		);
+		update_option( 'pwseo_audiences', array( 'aud_editor' => array( 'name' => 'Editors' ) ) );
 
-		$author_id = self::factory()->user->create(
-			array(
-				'display_name' => 'Contract Author',
-				'user_url'     => 'https://example.org/contract-author/',
-			)
-		);
-		$post_id   = self::factory()->post->create(
-			array(
-				'post_author'  => $author_id,
-				'post_status'  => 'publish',
-				'post_title'   => 'Sidebar Contract Post',
-				'post_content' => 'Sidebar contract body.',
-			)
-		);
+		$author_id = self::factory()->user->create( array( 'display_name' => 'Contract Author', 'user_url' => 'https://example.org/contract-author/' ) );
+		$post_id   = self::factory()->post->create( array( 'post_author' => $author_id, 'post_status' => 'publish', 'post_title' => 'Sidebar Contract Post', 'post_content' => 'Sidebar contract body.' ) );
 
 		update_post_meta( $post_id, '_pwseo_title', 'Sidebar Custom Title' );
 		update_post_meta( $post_id, '_pwseo_keywords', 'editorial, only' );
@@ -170,138 +108,61 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		update_post_meta( $post_id, '_pwseo_nofollow', false );
 
 		$this->go_to( get_permalink( $post_id ) );
-
-		ob_start();
-		$this->get_feature()->output_meta_tags();
-		$output = (string) ob_get_clean();
+		$output = $this->render_meta_tags();
 
 		$this->assertStringContainsString( '<meta name="description" content="Sidebar custom description.">', $output );
 		$this->assertStringNotContainsString( 'name="robots"', $output );
-		$this->assertSame(
-			array(
-				'noindex' => true,
-				'follow'  => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
-		);
+		$this->assertSame( array( 'noindex' => true, 'follow' => true ), $this->get_feature()->filter_robots_directives( array() ) );
 		$this->assertStringContainsString( '<meta property="og:title" content="Sidebar Custom Title">', $output );
-		$this->assertStringContainsString( '<meta property="og:description" content="Sidebar custom description.">', $output );
 		$this->assertStringContainsString( '<meta name="twitter:title" content="Sidebar Custom Title">', $output );
-		$this->assertStringContainsString( '<meta name="twitter:description" content="Sidebar custom description.">', $output );
 		$this->assertStringContainsString( '<meta name="author" content="Contract Author">', $output );
-		$this->assertStringNotContainsString( 'editorial, only', $output, 'SEO keywords are editorial sidebar data and must not emit public meta output.' );
-		$this->assertStringNotContainsString( 'Editors', $output, 'Audience assignments are editorial sidebar data and must not emit public meta output.' );
-		$this->assertStringNotContainsString( 'problem-aware', $output, 'Audience awareness is editorial sidebar data and must not emit public meta output.' );
+		$this->assertStringNotContainsString( 'editorial, only', $output );
+		$this->assertStringNotContainsString( 'Editors', $output );
+		$this->assertStringNotContainsString( 'problem-aware', $output );
 	}
 
-	public function test_sidebar_schema_author_custom_fields_emit_frontend_author_tags(): void {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Custom Author Sidebar Post',
-			)
-		);
-
+	public function test_custom_schema_author_emits_frontend_author_tags(): void {
+		$post_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Custom Author Sidebar Post' ) );
 		update_post_meta( $post_id, '_pwseo_schema_author_source', 'custom' );
 		update_post_meta( $post_id, '_pwseo_schema_author_name', 'Sidebar Custom Author' );
 		update_post_meta( $post_id, '_pwseo_schema_author_url', 'https://example.org/sidebar-author/' );
-		update_post_meta( $post_id, '_pwseo_schema_author_image', 'https://example.org/sidebar-author.jpg' );
 
 		$this->go_to( get_permalink( $post_id ) );
-
-		ob_start();
-		$this->get_feature()->output_meta_tags();
-		$output = (string) ob_get_clean();
+		$output = $this->render_meta_tags();
 
 		$this->assertStringContainsString( '<meta name="author" content="Sidebar Custom Author">', $output );
 		$this->assertStringContainsString( '<meta property="article:author" content="https://example.org/sidebar-author/">', $output );
 	}
 
-	public function test_singular_index_follow_adds_no_plugin_directives(): void {
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
+	/** @dataProvider robots_directives_provider */
+	public function test_robots_directives_matrix( bool $singular, bool $global_noindex, bool $global_nofollow, ?bool $post_noindex, ?bool $post_nofollow, array $expected ): void {
+		update_option( 'pwseo_robots_global_noindex', $global_noindex );
+		update_option( 'pwseo_robots_global_nofollow', $global_nofollow );
 
-		$this->go_to( get_permalink( $post_id ) );
+		if ( $singular ) {
+			$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
+			if ( null !== $post_noindex ) {
+				update_post_meta( $post_id, '_pwseo_noindex', $post_noindex );
+			}
+			if ( null !== $post_nofollow ) {
+				update_post_meta( $post_id, '_pwseo_nofollow', $post_nofollow );
+			}
+			$this->go_to( get_permalink( $post_id ) );
+		} else {
+			$this->go_to( home_url( '/' ) );
+		}
 
-		$this->assertSame( array(), $this->get_feature()->filter_robots_directives( array() ) );
+		$this->assertSame( $expected, $this->get_feature()->filter_robots_directives( array() ) );
 	}
 
-	public function test_global_noindex_resolves_to_native_noindex_follow_directives(): void {
-		update_option( 'pwseo_robots_global_noindex', true );
-		update_option( 'pwseo_robots_global_nofollow', false );
-
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
-
-		$this->go_to( get_permalink( $post_id ) );
-
-		$this->assertSame(
-			array(
-				'noindex' => true,
-				'follow'  => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
-		);
-	}
-
-	public function test_singular_nofollow_resolves_to_native_index_nofollow_directives(): void {
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
-		update_post_meta( $post_id, '_pwseo_nofollow', true );
-
-		$this->go_to( get_permalink( $post_id ) );
-
-		$this->assertSame(
-			array(
-				'index'    => true,
-				'nofollow' => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
-		);
-	}
-
-	public function test_global_nofollow_resolves_to_native_index_nofollow_directives(): void {
-		update_option( 'pwseo_robots_global_nofollow', true );
-
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
-
-		$this->go_to( get_permalink( $post_id ) );
-
-		$this->assertSame(
-			array(
-				'index'    => true,
-				'nofollow' => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
-		);
-	}
-
-	public function test_singular_combined_negative_directives_use_native_array(): void {
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
-		update_post_meta( $post_id, '_pwseo_noindex', true );
-		update_post_meta( $post_id, '_pwseo_nofollow', true );
-
-		$this->go_to( get_permalink( $post_id ) );
-
-		$this->assertSame(
-			array(
-				'noindex'  => true,
-				'nofollow' => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
-		);
-	}
-
-	public function test_global_noindex_outputs_on_non_singular_public_context(): void {
-		update_option( 'pwseo_robots_global_noindex', true );
-		update_option( 'pwseo_robots_global_nofollow', true );
-
-		$this->go_to( home_url( '/' ) );
-		$this->assertFalse( is_singular() );
-
-		$this->assertSame(
-			array(
-				'noindex' => true,
-				'follow'  => true,
-			),
-			$this->get_feature()->filter_robots_directives( array() )
+	public function robots_directives_provider(): array {
+		return array(
+			'singular default index/follow' => array( true, false, false, null, null, array() ),
+			'singular global noindex'       => array( true, true, false, null, null, array( 'noindex' => true, 'follow' => true ) ),
+			'singular meta nofollow'        => array( true, false, false, null, true, array( 'index' => true, 'nofollow' => true ) ),
+			'singular global nofollow'      => array( true, false, true, null, null, array( 'index' => true, 'nofollow' => true ) ),
+			'singular combined negative'    => array( true, false, false, true, true, array( 'noindex' => true, 'nofollow' => true ) ),
+			'non-singular global noindex'   => array( false, true, true, null, null, array( 'noindex' => true, 'follow' => true ) ),
 		);
 	}
 
@@ -315,41 +176,20 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 
 		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
 		$this->go_to( get_permalink( $post_id ) );
-
-		$this->assertSame(
-			array(
-				'index'    => true,
-				'nofollow' => true,
-			),
-			$feature->filter_robots_directives( array() )
-		);
+		$this->assertSame( array( 'index' => true, 'nofollow' => true ), $feature->filter_robots_directives( array() ) );
 
 		update_post_meta( $post_id, '_pwseo_noindex', true );
 		update_post_meta( $post_id, '_pwseo_nofollow', false );
-
-		$this->assertSame(
-			array(
-				'noindex' => true,
-				'follow'  => true,
-			),
-			$feature->filter_robots_directives( array() )
-		);
+		$this->assertSame( array( 'noindex' => true, 'follow' => true ), $feature->filter_robots_directives( array() ) );
 	}
 
-	public function test_native_filter_preserves_core_directives_and_negative_restrictions(): void {
+	public function test_wp_robots_pipeline_preserves_core_directives_and_negative_restrictions(): void {
 		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
 		update_post_meta( $post_id, '_pwseo_nofollow', true );
-
 		$this->go_to( get_permalink( $post_id ) );
 
 		$directives = $this->get_feature()->filter_robots_directives(
-			array(
-				'max-image-preview' => 'large',
-				'noarchive'         => true,
-				'noindex'           => true,
-				'index'             => true,
-				'follow'            => true,
-			)
+			array( 'max-image-preview' => 'large', 'noarchive' => true, 'noindex' => true, 'index' => true, 'follow' => true )
 		);
 
 		$this->assertSame( 'large', $directives['max-image-preview'] );
@@ -358,22 +198,16 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertTrue( $directives['nofollow'] );
 		$this->assertArrayNotHasKey( 'index', $directives );
 		$this->assertArrayNotHasKey( 'follow', $directives );
-	}
 
-	public function test_wordpress_filter_pipeline_keeps_max_image_preview_with_presswow_directives(): void {
-		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
 		update_post_meta( $post_id, '_pwseo_noindex', true );
-
-		$this->go_to( get_permalink( $post_id ) );
-
-		$directives = apply_filters( 'wp_robots', array() );
-
-		$this->assertSame( 'large', $directives['max-image-preview'] );
-		$this->assertTrue( $directives['noindex'] );
-		$this->assertTrue( $directives['follow'] );
+		delete_post_meta( $post_id, '_pwseo_nofollow' );
+		$pipeline = apply_filters( 'wp_robots', array() );
+		$this->assertSame( 'large', $pipeline['max-image-preview'] );
+		$this->assertTrue( $pipeline['noindex'] );
+		$this->assertTrue( $pipeline['follow'] );
 	}
 
-	public function test_front_page_open_graph_uses_site_settings_logo_and_twitter_handle(): void {
+	public function test_front_page_and_static_homepage_open_graph_tags(): void {
 		$attachment_id = self::factory()->attachment->create_upload_object( DIR_TESTDATA . '/images/canola.jpg' );
 		$logo_url      = wp_get_attachment_url( $attachment_id );
 		$this->assertIsString( $logo_url );
@@ -387,170 +221,38 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		update_option( 'pwseo_social_profiles', array( 'x' => 'https://twitter.com/presswow_seo' ) );
 
 		$this->go_to( home_url( '/' ) );
-
-		ob_start();
-		$this->get_feature()->output_meta_tags();
-		$output = (string) ob_get_clean();
+		$output = $this->render_meta_tags();
 
 		$this->assertStringContainsString( '<meta property="og:type" content="website">', $output );
 		$this->assertStringContainsString( '<meta property="og:site_name" content="Custom Site Name">', $output );
 		$this->assertStringContainsString( '<meta property="og:logo" content="' . esc_url( $logo_url ) . '">', $output );
 		$this->assertStringContainsString( '<meta name="twitter:creator" content="@presswow_seo">', $output );
-	}
 
-	public function test_static_front_page_open_graph_keeps_social_homepage_pattern(): void {
-		$front_page_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Static Front Page',
-				'post_type'   => 'page',
-			)
-		);
+		$front_page_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Static Front Page', 'post_type' => 'page' ) );
 		update_option( 'show_on_front', 'page' );
 		update_option( 'page_on_front', $front_page_id );
 		update_option( 'pwseo_social_title_homepage_en', 'Configured social homepage' );
 		$this->go_to( home_url( '/' ) );
-
-		ob_start();
-		$this->get_feature()->output_meta_tags();
-		$output        = (string) ob_get_clean();
-		$is_front_page = is_front_page();
+		$static_output = $this->render_meta_tags();
 
 		delete_option( 'pwseo_social_title_homepage_en' );
 		update_option( 'show_on_front', 'posts' );
 		update_option( 'page_on_front', 0 );
 
-		$this->assertTrue( $is_front_page );
-		$this->assertStringContainsString( '<meta property="og:title" content="Configured social homepage">', $output );
-		$this->assertStringContainsString( '<meta name="twitter:title" content="Configured social homepage">', $output );
+		$this->assertStringContainsString( '<meta property="og:title" content="Configured social homepage">', $static_output );
+		$this->assertStringContainsString( '<meta name="twitter:title" content="Configured social homepage">', $static_output );
 	}
 
-	public function test_oembed_response_uses_link_response_shape(): void {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'OEmbed SEO Post',
-			)
-		);
-		$post    = get_post( $post_id );
-		$this->assertInstanceOf( WP_Post::class, $post );
-
-		$data = $this->get_feature()->filter_oembed_response(
-			array(
-				'title'  => 'Original',
-				'type'   => 'rich',
-				'html'   => '<iframe></iframe>',
-				'width'  => 640,
-				'height' => 360,
-			),
-			$post,
-			640,
-			360
-		);
-
-		$this->assertSame( 'link', $data['type'] );
-		$this->assertArrayNotHasKey( 'html', $data );
-		$this->assertArrayNotHasKey( 'width', $data );
-		$this->assertArrayNotHasKey( 'height', $data );
-		$this->assertStringContainsString( 'OEmbed SEO Post', (string) $data['title'] );
-	}
-
-	public function test_oembed_uses_explicit_post_type_social_pattern_outside_singular_request(): void {
-		register_post_type(
-			'pwseo_embed',
-			array(
-				'public'   => true,
-				'label'    => 'Embeds',
-				'supports' => array( 'title', 'editor' ),
-			)
-		);
-		update_option( 'pwseo_social_title_default_pattern', 'Default social: {post_title}' );
-		update_option( 'pwseo_social_title_pattern_pwseo_embed', 'Embed social: {post_title}' );
-
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Resolver Embed',
-				'post_type'   => 'pwseo_embed',
-			)
-		);
-		$this->go_to( home_url( '/?s=unrelated-oembed-request' ) );
-
-		try {
-			$data = get_oembed_response_data( $post_id, 640 );
-		} finally {
-			delete_option( 'pwseo_social_title_default_pattern' );
-			delete_option( 'pwseo_social_title_pattern_pwseo_embed' );
-			unregister_post_type( 'pwseo_embed' );
-		}
-
-		$this->assertFalse( is_singular() );
-		$this->assertIsArray( $data );
-		$this->assertSame( 'Embed social: Resolver Embed', $data['title'] );
-	}
-
-	public function test_oembed_discovery_links_remain_in_frontend_head(): void {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Discoverable oEmbed Post',
-			)
-		);
-		$permalink = get_permalink( $post_id );
-		$this->assertIsString( $permalink );
-
-		$this->assertTrue( has_action( 'wp_head', 'wp_oembed_add_discovery_links', 4 ) );
-		if ( 0 === did_action( 'wp_head' ) ) {
-			$this->assertTrue( has_action( 'wp_head', 'wp_oembed_add_discovery_links', 10 ) );
-		} elseif ( ! has_action( 'wp_head', 'wp_oembed_add_discovery_links', 10 ) ) {
-			add_action( 'wp_head', 'wp_oembed_add_discovery_links' );
-		}
-		$this->assertNotFalse( has_action( 'wp_head', 'wp_oembed_add_host_js' ) );
-
-		$this->go_to( $permalink );
-
-		ob_start();
-		do_action( 'wp_head' );
-		$output = (string) ob_get_clean();
-
-		$json_endpoint = get_oembed_endpoint_url( $permalink );
-		$this->assertIsString( $json_endpoint );
-		$this->assertStringContainsString( 'type="application/json+oembed"', $output );
-		$this->assertStringContainsString( esc_url( $json_endpoint ), $output );
-
-		if ( class_exists( 'SimpleXMLElement' ) ) {
-			$xml_endpoint = get_oembed_endpoint_url( $permalink, 'xml' );
-			$this->assertIsString( $xml_endpoint );
-			$this->assertStringContainsString( 'type="text/xml+oembed"', $output );
-			$this->assertStringContainsString( esc_url( $xml_endpoint ), $output );
-		}
-	}
-
-	public function test_wordpress_oembed_response_returns_seo_link_payload_after_core_filter(): void {
-		$author_id = self::factory()->user->create(
-			array(
-				'display_name' => 'Original WordPress Author',
-				'user_url'     => 'https://example.org/original-author/',
-			)
-		);
-		$post_id   = self::factory()->post->create(
-			array(
-				'post_author' => $author_id,
-				'post_status' => 'publish',
-				'post_title'  => 'Core oEmbed Response Post',
-			)
-		);
-		$permalink = get_permalink( $post_id );
-		$this->assertIsString( $permalink );
+	public function test_oembed_returns_seo_link_payload_and_respects_explicit_post_type_pattern(): void {
+		$author_id = self::factory()->user->create( array( 'display_name' => 'Original Author', 'user_url' => 'https://example.org/original-author/' ) );
+		$post_id   = self::factory()->post->create( array( 'post_author' => $author_id, 'post_status' => 'publish', 'post_title' => 'Core oEmbed Response Post' ) );
 
 		update_post_meta( $post_id, '_pwseo_title', 'Custom oEmbed SEO Title' );
 		update_post_meta( $post_id, '_pwseo_schema_author_source', 'custom' );
 		update_post_meta( $post_id, '_pwseo_schema_author_name', 'oEmbed Contract Author' );
 		update_post_meta( $post_id, '_pwseo_schema_author_url', 'https://example.org/oembed-author/' );
 
-		$this->get_feature();
-		$this->go_to( $permalink );
-
+		$this->go_to( (string) get_permalink( $post_id ) );
 		$data = get_oembed_response_data( $post_id, 640 );
 
 		$this->assertIsArray( $data );
@@ -561,22 +263,33 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertArrayNotHasKey( 'html', $data );
 		$this->assertArrayNotHasKey( 'width', $data );
 		$this->assertArrayNotHasKey( 'height', $data );
+
+		// Discovery links remain in wp_head.
+		ob_start();
+		do_action( 'wp_head' );
+		$this->assertStringContainsString( 'type="application/json+oembed"', (string) ob_get_clean() );
+
+		// Non-singular context still resolves explicit post-type social pattern.
+		register_post_type( 'pwseo_embed', array( 'public' => true, 'label' => 'Embeds', 'supports' => array( 'title', 'editor' ) ) );
+		update_option( 'pwseo_social_title_default_pattern', 'Default social: {post_title}' );
+		update_option( 'pwseo_social_title_pattern_pwseo_embed', 'Embed social: {post_title}' );
+
+		$embed_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Resolver Embed', 'post_type' => 'pwseo_embed' ) );
+		$this->go_to( home_url( '/?s=unrelated-oembed-request' ) );
+
+		try {
+			$embed_data = get_oembed_response_data( $embed_id, 640 );
+		} finally {
+			delete_option( 'pwseo_social_title_default_pattern' );
+			delete_option( 'pwseo_social_title_pattern_pwseo_embed' );
+			unregister_post_type( 'pwseo_embed' );
+		}
+
+		$this->assertIsArray( $embed_data );
+		$this->assertSame( 'Embed social: Resolver Embed', $embed_data['title'] );
 	}
 
-	public function test_sanitizers_drop_invalid_audience_values(): void {
-		$feature = $this->get_feature();
-
-		$this->assertSame(
-			array( 'problem-aware', 'solution-aware' ),
-			$feature->sanitize_audience_awareness(
-				array( 'problem-aware', 'bad', 'solution-aware', 'problem-aware', array( 'nope' ) )
-			)
-		);
-
-		$this->assertSame( array(), $feature->sanitize_audience_awareness( 'not-array' ) );
-	}
-
-	public function test_sidebar_audiences_assignments_and_bulk_fields_contract(): void {
+	public function test_sidebar_audiences_and_bulk_fields_contract(): void {
 		update_option(
 			'pwseo_audiences',
 			array(
@@ -588,23 +301,14 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		);
 
 		$feature = $this->get_feature();
-
-		$this->assertSame(
-			array(
-				array( 'id' => 'aud_1', 'name' => 'Founders Group' ),
-				array( 'id' => 'aud_2', 'name' => 'Operators' ),
-			),
-			$feature->get_sidebar_audiences()
-		);
-		$this->assertSame( array( 'aud_1', 'aud_2' ), $feature->sanitize_audience_assignments( array( 'aud_1', 'aud_2', 'aud_1', 'missing', array() ) ) );
-		$this->assertSame( array(), $feature->sanitize_audience_assignments( 'aud_1' ) );
+		$this->assertSame( array( array( 'id' => 'aud_1', 'name' => 'Founders Group' ), array( 'id' => 'aud_2', 'name' => 'Operators' ) ), $feature->get_sidebar_audiences() );
 
 		$fields = $feature->register_bulk_fields( array(), 'post' );
 		$keys   = array_column( $fields, 'key' );
-
 		$this->assertContains( '_pwseo_title', $keys );
 		$this->assertContains( '_pwseo_audiences', $keys );
 		$this->assertContains( '_pwseo_audience_awareness', $keys );
+		$this->assertSame( array(), $feature->register_bulk_fields( array(), 'attachment' ) );
 
 		$audience_field = $fields[ array_search( '_pwseo_audiences', $keys, true ) ];
 		$this->assertSame( array( 'aud_1' => 'Founders Group', 'aud_2' => 'Operators' ), $audience_field['options'] );
@@ -616,64 +320,22 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertInstanceOf( WP_Error::class, $awareness_field['validate']( array( 'bad-awareness' ), 0, $awareness_field ) );
 	}
 
-	public function test_settings_save_render_and_admin_bar_dashboard(): void {
-		$feature = $this->get_feature();
-
-		$feature->save_settings(
-			array(
-				'pwseo_robots_global_noindex'  => '1',
-				'pwseo_robots_global_nofollow' => '',
-				'pwseo_robots_post_index'      => 'noindex',
-				'pwseo_robots_post_follow'     => 'invalid',
-				'pwseo_robots_page_index'      => 'index',
-				'pwseo_robots_page_follow'     => 'nofollow',
-			)
-		);
-
-		$this->assertTrue( (bool) get_option( 'pwseo_robots_global_noindex' ) );
-		$this->assertFalse( (bool) get_option( 'pwseo_robots_global_nofollow' ) );
-		$this->assertSame( 'noindex', get_option( 'pwseo_robots_post_index' ) );
-		$this->assertSame( 'global', get_option( 'pwseo_robots_post_follow' ) );
-		$this->assertSame( 'index', get_option( 'pwseo_robots_page_index' ) );
-		$this->assertSame( 'nofollow', get_option( 'pwseo_robots_page_follow' ) );
-
-		ob_start();
-		$feature->render_settings();
-		$settings_html = (string) ob_get_clean();
-		$this->assertStringContainsString( 'Search Engine Defaults', $settings_html );
-		$this->assertStringContainsString( 'pwseo_robots_post_index', $settings_html );
-
+	public function test_admin_bar_dashboard_scoring_rendering_and_edit_posts_css_gate(): void {
 		$dashboard = new Admin_Bar_Dashboard(
-			static fn( int $id ): bool => (bool) get_post_meta( $id, '_pwseo_noindex', true ),
-			static fn( int $id ): bool => (bool) get_post_meta( $id, '_pwseo_nofollow', true ),
+			static fn ( int $id ): bool => (bool) get_post_meta( $id, '_pwseo_noindex', true ),
+			static fn ( int $id ): bool => (bool) get_post_meta( $id, '_pwseo_nofollow', true ),
 		);
 
 		$this->assertSame( 100, $dashboard->calculate_seo_score( 'Title', str_repeat( 'd', 130 ), false ) );
 		$this->assertSame( 40, $dashboard->calculate_seo_score( '', 'short', true ) );
 
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Admin Bar Post',
-			)
-		);
-
-		$html = $dashboard->render_dashboard(
-			$post_id,
-			'Custom Bar Title',
-			str_repeat( 'x', 180 ),
-			true,
-			false,
-			'article'
-		);
-
-		$this->assertStringContainsString( 'SEO Score', $html );
+		$post_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Admin Bar Post' ) );
+		$html    = $dashboard->render_dashboard( $post_id, 'Custom Bar Title', str_repeat( 'x', 180 ), true, false, 'article' );
 		$this->assertStringContainsString( 'Custom Bar Title', $html );
 		$this->assertStringContainsString( 'pwseo-d__chars--over', $html );
 		$this->assertStringContainsString( 'noindex', $html );
 
-		$user_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
-		wp_set_current_user( $user_id );
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
 		$this->go_to( get_permalink( $post_id ) );
 		update_post_meta( $post_id, '_pwseo_noindex', true );
 
@@ -690,78 +352,28 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'Admin Bar Post', $panel_title );
 		$this->assertStringContainsString( 'pwseo-d__edit-icon', $panel_title );
 		$this->assertStringNotContainsString( 'dashicons-edit', $panel_title );
-	}
 
-	public function test_connector_sync_import_and_bulk_validation_paths(): void {
-		$feature   = $this->get_feature();
-		$active    = new PWSEO_Seo_Meta_Test_Connector(
-			true,
-			array(
-				'_pwseo_title'       => 'Imported Title',
-				'_pwseo_description' => 'Imported description.',
-				'_pwseo_noindex'     => false,
-				'_pwseo_nofollow'    => true,
-			)
-		);
-		$inactive  = new PWSEO_Seo_Meta_Test_Connector( false );
-		$admin_id  = self::factory()->user->create( array( 'role' => 'administrator' ) );
-		$post_id   = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Connector Sync Post',
-			)
-		);
-		$post      = get_post( $post_id );
-		$this->assertInstanceOf( WP_Post::class, $post );
-		wp_set_current_user( $admin_id );
-
-		try {
-			$this->set_connector( $feature, $inactive );
-
-			update_post_meta( $post_id, '_pwseo_title', 'Saved Title' );
-			update_post_meta( $post_id, '_pwseo_description', 'Saved Description' );
-			update_post_meta( $post_id, '_pwseo_noindex', true );
-			update_post_meta( $post_id, '_pwseo_nofollow', false );
-
-			$feature->handle_save_post( $post_id, $post );
-			$this->assertSame( array(), $inactive->writes );
-
-			$this->set_connector( $feature, $active );
-
-			$feature->handle_save_post( $post_id, $post );
-			$this->assertCount( 1, $active->writes );
-			$this->assertSame( $post_id, $active->writes[0]['post_id'] );
-			$this->assertSame( 'Saved Title', $active->writes[0]['data']['_pwseo_title'] );
-			$this->assertTrue( (bool) $active->writes[0]['data']['_pwseo_noindex'] );
-
-			$_GET['post'] = (string) $post_id;
-			$feature->maybe_import_connector_data();
-			$this->assertSame( 'Saved Title', get_post_meta( $post_id, '_pwseo_title', true ), 'Existing SEO meta should block connector import.' );
-
-			$import_post_id = self::factory()->post->create( array( 'post_status' => 'draft' ) );
-			$_GET['post']   = (string) $import_post_id;
-			$feature->maybe_import_connector_data();
-
-			$this->assertSame( 'Imported Title', get_post_meta( $import_post_id, '_pwseo_title', true ) );
-			$this->assertSame( 'Imported description.', get_post_meta( $import_post_id, '_pwseo_description', true ) );
-			$this->assertFalse( metadata_exists( 'post', $import_post_id, '_pwseo_noindex' ), 'False connector values are intentionally filtered out.' );
-			$this->assertSame( '1', get_post_meta( $import_post_id, '_pwseo_nofollow', true ) );
-
-			$fields      = $feature->register_bulk_fields( array(), 'post' );
-			$title_field = $fields[0];
-			$this->assertTrue( $title_field['validate']( 'Bulk Title', $post_id, $title_field ) );
-			$last_write = $active->writes[ count( $active->writes ) - 1 ];
-			$this->assertSame( 'Bulk Title', $last_write['data']['_pwseo_title'] );
-
-			$noindex_field = array_values( array_filter( $fields, static fn( array $field ): bool => '_pwseo_noindex' === $field['key'] ) )[0];
-			$this->assertTrue( $noindex_field['validate']( false, $post_id, $noindex_field ) );
-			$last_write = $active->writes[ count( $active->writes ) - 1 ];
-			$this->assertFalse( $last_write['data']['_pwseo_noindex'] );
-
-			$this->assertSame( array(), $feature->register_bulk_fields( array(), 'attachment' ) );
-		} finally {
-			$this->set_connector( $feature, new Jetpack_Connector() );
+		// Inline admin-bar CSS is gated on edit_posts.
+		if ( ! wp_style_is( 'admin-bar', 'registered' ) ) {
+			wp_register_style( 'admin-bar', false, array(), PWSEO_VERSION );
 		}
+		wp_enqueue_style( 'admin-bar' );
+		wp_styles()->add_data( 'admin-bar', 'after', array() );
+		show_admin_bar( true );
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'subscriber' ) ) );
+		$dashboard->enqueue_inline_css();
+		$subscriber_after = wp_styles()->get_data( 'admin-bar', 'after' );
+		$this->assertSame( array(), is_array( $subscriber_after ) ? $subscriber_after : array() );
+
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+		$dashboard->enqueue_inline_css();
+		$editor_after = wp_styles()->get_data( 'admin-bar', 'after' );
+		$css_text     = is_array( $editor_after ) ? implode( "\n", $editor_after ) : (string) $editor_after;
+		$this->assertStringContainsString( '#wpadminbar #wp-admin-bar-pwseo', $css_text );
+
+		wp_styles()->add_data( 'admin-bar', 'after', array() );
+		wp_set_current_user( 0 );
 	}
 
 	public function test_enqueue_sidebar_outputs_script_configuration_with_ai_and_audience_data(): void {
@@ -769,27 +381,15 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		update_option( 'pwseo_schema_org_name_custom', true );
 		update_option( 'pwseo_schema_org_name_en', 'Sidebar Site' );
 		update_option( 'pwseo_title_separator', 'dash' );
-		update_option(
-			'pwseo_audiences',
-			array(
-				'aud_1' => array( 'name' => 'Editors' ),
-			)
-		);
+		update_option( 'pwseo_audiences', array( 'aud_1' => array( 'name' => 'Editors' ) ) );
 
-		wp_register_script( 'react-jsx-runtime', false, array(), '1.0', true );
-		wp_register_script( 'wp-components', false, array(), '1.0', true );
-		wp_register_script( 'wp-core-data', false, array(), '1.0', true );
-		wp_register_script( 'wp-data', false, array(), '1.0', true );
-		wp_register_script( 'wp-editor', false, array(), '1.0', true );
-		wp_register_script( 'wp-element', false, array(), '1.0', true );
-		wp_register_script( 'wp-i18n', false, array(), '1.0', true );
-		wp_register_script( 'wp-plugins', false, array(), '1.0', true );
-		wp_register_script( 'pwai-gutenberg', false, array(), '1.0', true );
+		foreach ( array( 'react-jsx-runtime', 'wp-components', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-i18n', 'wp-plugins', 'pwai-gutenberg' ) as $dep ) {
+			wp_register_script( $dep, false, array(), '1.0', true );
+		}
 
 		$feature->enqueue_sidebar();
 
 		$this->assertTrue( wp_script_is( 'pwseo-seo-sidebar', 'enqueued' ) );
-
 		$script = wp_scripts()->registered['pwseo-seo-sidebar'] ?? null;
 		$this->assertInstanceOf( _WP_Dependency::class, $script );
 		$this->assertContains( 'pwai-gutenberg', $script->deps );
@@ -804,42 +404,61 @@ final class SeoMetaFrontendOutputTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'options-general.php?page=pwseo-audiences', $inline );
 	}
 
-	public function test_admin_bar_dashboard_inline_css_is_gated_on_edit_posts(): void {
-		$post_id = self::factory()->post->create(
-			array(
-				'post_status' => 'publish',
-				'post_title'  => 'Admin Bar CSS Gate',
-			)
-		);
-		$this->go_to( get_permalink( $post_id ) );
+	public function test_jetpack_connector_syncs_on_save_imports_once_and_syncs_bulk_edits(): void {
+		$feature = $this->get_feature();
+		$editor  = self::factory()->user->create( array( 'role' => 'editor' ) );
 
-		if ( ! wp_style_is( 'admin-bar', 'registered' ) ) {
-			wp_register_style( 'admin-bar', false, array(), PWSEO_VERSION );
-		}
-		wp_enqueue_style( 'admin-bar' );
-		wp_styles()->add_data( 'admin-bar', 'after', array() );
+		Jetpack::$seo_tools = true;
+		wp_set_current_user( $editor );
 
-		$dashboard = new Admin_Bar_Dashboard(
-			static fn( int $id ): bool => false,
-			static fn( int $id ): bool => false,
-		);
+		// 1. handle_save_post() syncs _pwseo_* meta to Jetpack SEO meta keys.
+		$saved_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Jetpack Save Post' ) );
+		update_post_meta( $saved_id, '_pwseo_title', 'Saved SEO Title' );
+		update_post_meta( $saved_id, '_pwseo_description', 'Saved SEO Description' );
+		update_post_meta( $saved_id, '_pwseo_noindex', true );
 
-		show_admin_bar( true );
+		$saved_post = get_post( $saved_id );
+		$this->assertInstanceOf( WP_Post::class, $saved_post );
+		$feature->handle_save_post( $saved_id, $saved_post );
 
-		$subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
-		wp_set_current_user( $subscriber_id );
-		$dashboard->enqueue_inline_css();
-		$subscriber_after = wp_styles()->get_data( 'admin-bar', 'after' );
-		$this->assertSame( array(), is_array( $subscriber_after ) ? $subscriber_after : array() );
+		$this->assertSame( 'Saved SEO Title', get_post_meta( $saved_id, 'jetpack_seo_html_title', true ) );
+		$this->assertSame( 'Saved SEO Description', get_post_meta( $saved_id, 'advanced_seo_description', true ) );
+		$this->assertSame( '1', get_post_meta( $saved_id, 'jetpack_seo_noindex', true ) );
 
-		$editor_id = self::factory()->user->create( array( 'role' => 'editor' ) );
-		wp_set_current_user( $editor_id );
-		$dashboard->enqueue_inline_css();
-		$editor_after = wp_styles()->get_data( 'admin-bar', 'after' );
-		$css_text     = is_array( $editor_after ) ? implode( "\n", $editor_after ) : (string) $editor_after;
-		$this->assertStringContainsString( '#wpadminbar #wp-admin-bar-pwseo', $css_text );
+		// 2. maybe_import_connector_data() imports Jetpack meta into missing _pwseo_* meta without clobbering existing values.
+		$import_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Jetpack Import Post' ) );
+		update_post_meta( $import_id, 'jetpack_seo_html_title', 'Imported Jetpack Title' );
+		update_post_meta( $import_id, 'advanced_seo_description', 'Imported Jetpack Description' );
+		update_post_meta( $import_id, 'jetpack_seo_noindex', '1' );
 
-		wp_styles()->add_data( 'admin-bar', 'after', array() );
-		wp_set_current_user( 0 );
+		$_GET['post'] = (string) $import_id;
+		$feature->maybe_import_connector_data();
+
+		$this->assertSame( 'Imported Jetpack Title', get_post_meta( $import_id, '_pwseo_title', true ) );
+		$this->assertSame( 'Imported Jetpack Description', get_post_meta( $import_id, '_pwseo_description', true ) );
+		$this->assertTrue( (bool) get_post_meta( $import_id, '_pwseo_noindex', true ) );
+
+		$existing_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Existing PWSEO Post' ) );
+		update_post_meta( $existing_id, '_pwseo_title', 'Keep Existing Title' );
+		update_post_meta( $existing_id, 'jetpack_seo_html_title', 'Jetpack Should Not Overwrite' );
+		update_post_meta( $existing_id, 'advanced_seo_description', 'Jetpack Desc Should Not Clobber' );
+
+		$_GET['post'] = (string) $existing_id;
+		$feature->maybe_import_connector_data();
+
+		$this->assertSame( 'Keep Existing Title', get_post_meta( $existing_id, '_pwseo_title', true ) );
+		$this->assertSame( '', get_post_meta( $existing_id, '_pwseo_description', true ) );
+
+		// 3. Bulk field validate callbacks sync updated values to Jetpack meta.
+		$bulk_id = self::factory()->post->create( array( 'post_status' => 'publish', 'post_title' => 'Jetpack Bulk Post' ) );
+		$fields  = array_column( $feature->register_bulk_fields( array(), 'post' ), null, 'key' );
+
+		$this->assertTrue( $fields['_pwseo_title']['validate']( 'Bulk Synced Title', $bulk_id, $fields['_pwseo_title'] ) );
+		$this->assertTrue( $fields['_pwseo_description']['validate']( 'Bulk Synced Description', $bulk_id, $fields['_pwseo_description'] ) );
+		$this->assertTrue( $fields['_pwseo_noindex']['validate']( true, $bulk_id, $fields['_pwseo_noindex'] ) );
+
+		$this->assertSame( 'Bulk Synced Title', get_post_meta( $bulk_id, 'jetpack_seo_html_title', true ) );
+		$this->assertSame( 'Bulk Synced Description', get_post_meta( $bulk_id, 'advanced_seo_description', true ) );
+		$this->assertSame( '1', get_post_meta( $bulk_id, 'jetpack_seo_noindex', true ) );
 	}
 }

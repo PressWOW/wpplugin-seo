@@ -57,18 +57,23 @@ final class PublicRouteIntegrationTest extends WP_UnitTestCase {
 		$this->assertTrue( get_option( 'pwseo_flush_rewrite_rules' ) );
 	}
 
-	public function test_rejects_incomplete_route_signatures(): void {
+	/**
+	 * @dataProvider invalid_route_signature_provider
+	 * @param array<int, mixed> $recognized_values Recognized query var values.
+	 */
+	public function test_rejects_invalid_route_signatures( string $query_var, array $recognized_values ): void {
 		$this->expectException( InvalidArgumentException::class );
-		new Public_Route( '', array( 'one' ) );
+		new Public_Route( $query_var, $recognized_values );
 	}
 
-	public function test_rejects_an_empty_recognized_value_list(): void {
-		$this->expectException( InvalidArgumentException::class );
-		new Public_Route( 'pwseo_test_route', array() );
-	}
-
-	public function test_rejects_non_string_recognized_values(): void {
-		$this->expectException( InvalidArgumentException::class );
-		new Public_Route( 'pwseo_test_route', array( 1 ) );
+	/**
+	 * @return array<string, array{0: string, 1: array<int, mixed>}>
+	 */
+	public function invalid_route_signature_provider(): array {
+		return array(
+			'empty query var'      => array( '', array( 'one' ) ),
+			'empty values list'    => array( 'pwseo_test_route', array() ),
+			'non-string value'     => array( 'pwseo_test_route', array( 1 ) ),
+		);
 	}
 }

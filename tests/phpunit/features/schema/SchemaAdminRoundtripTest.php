@@ -1,10 +1,6 @@
 <?php
 /**
- * Admin round-trip tests for the new schema settings and Person profile fields.
- *
- * These exercise the admin RENDER and SAVE paths directly (not just the schema
- * output given options), catching fatals or field/option mismatches on the
- * Settings screen and the user-edit screen.
+ * Admin round-trip tests for schema settings and Person profile fields.
  *
  * @package PressWOW\SEO\Tests
  */
@@ -31,19 +27,15 @@ final class SchemaAdminRoundtripTest extends WP_UnitTestCase {
 		return $feature;
 	}
 
-	public function test_schema_settings_render_includes_new_controls(): void {
+	public function test_schema_settings_render_includes_controls(): void {
 		ob_start();
 		$this->schema_feature()->render_settings();
 		$html = (string) ob_get_clean();
 
-		$this->assertNotSame( '', $html, 'Settings render must produce output without fatals.' );
-
-		// Site-representation toggle + its user picker.
-		$this->assertStringContainsString( 'name="pwseo_schema_site_represents"', $html );
-		$this->assertStringContainsString( 'name="pwseo_schema_site_person_user"', $html );
-
-		// Organization extension fields.
+		$this->assertNotSame( '', $html );
 		foreach ( array(
+			'pwseo_schema_site_represents',
+			'pwseo_schema_site_person_user',
 			'pwseo_schema_org_legal_name',
 			'pwseo_schema_org_alternate_name',
 			'pwseo_schema_org_founding_date',
@@ -80,27 +72,18 @@ final class SchemaAdminRoundtripTest extends WP_UnitTestCase {
 		$this->assertSame( 'CHE-123.456.789', get_option( 'pwseo_schema_org_vat_id' ) );
 		$this->assertSame( 'Example Site', get_option( 'pwseo_schema_website_alternate_name' ) );
 
-		// An invalid representation value normalizes to organization.
 		$this->schema_feature()->save_settings( array( 'pwseo_schema_site_represents' => 'bogus' ) );
 		$this->assertSame( 'organization', get_option( 'pwseo_schema_site_represents' ) );
 	}
 
 	public function test_person_profile_fields_render_and_save_roundtrip(): void {
 		$fields = new Person_Profile_Fields();
-
 		$admin  = self::factory()->user->create( array( 'role' => 'administrator' ) );
-		$target = self::factory()->user->create(
-			array(
-				'role'         => 'author',
-				'display_name' => 'Profile Subject',
-			)
-		);
+		$target = self::factory()->user->create( array( 'role' => 'author', 'display_name' => 'Profile Subject' ) );
 		wp_set_current_user( $admin );
 
-		// Render must not fatal and must expose the curated fields.
-		$user = get_userdata( $target );
 		ob_start();
-		$fields->render_fields( $user );
+		$fields->render_fields( get_userdata( $target ) );
 		$html = (string) ob_get_clean();
 
 		$this->assertNotSame( '', $html );
@@ -114,24 +97,22 @@ final class SchemaAdminRoundtripTest extends WP_UnitTestCase {
 			$this->assertStringContainsString( $field, $html, "Missing profile field: {$field}" );
 		}
 
-		// Save round-trip with a valid nonce and capability.
-		$_POST                                  = array();
-		$_POST['pwseo_person_profile_nonce']    = wp_create_nonce( 'pwseo_person_profile' );
-		$_POST['pwseo_person_given_name']       = 'Jane';
-		$_POST['pwseo_person_family_name']      = 'Doe';
-		$_POST['pwseo_person_job_title']        = 'Engineer';
-		$_POST['pwseo_person_knows_about']      = 'SEO, Schema';
-		$_POST['pwseo_person_same_as']          = "https://example.com/jane\nhttps://github.com/jane";
-
+		$_POST = array(
+			'pwseo_person_profile_nonce' => wp_create_nonce( 'pwseo_person_profile' ),
+			'pwseo_person_given_name'    => 'Jane',
+			'pwseo_person_family_name'   => 'Doe',
+			'pwseo_person_job_title'     => 'Engineer',
+			'pwseo_person_knows_about'   => 'SEO, Schema',
+			'pwseo_person_same_as'       => "https://example.com/jane\nhttps://github.com/jane",
+		);
 		$fields->save_fields( $target );
 
 		$this->assertSame( 'Jane', get_user_meta( $target, 'pwseo_person_given_name', true ) );
 		$this->assertSame( 'Doe', get_user_meta( $target, 'pwseo_person_family_name', true ) );
 		$this->assertSame( 'Engineer', get_user_meta( $target, 'pwseo_person_job_title', true ) );
 
-		// sameAs keeps its newlines (textarea sanitizer, not text field).
 		$same_as = (string) get_user_meta( $target, 'pwseo_person_same_as', true );
-		$this->assertStringContainsString( "\n", $same_as, 'sameAs must preserve newlines between URLs.' );
+		$this->assertStringContainsString( "\n", $same_as );
 		$this->assertStringContainsString( 'https://example.com/jane', $same_as );
 		$this->assertStringContainsString( 'https://github.com/jane', $same_as );
 	}
@@ -142,11 +123,22 @@ final class SchemaAdminRoundtripTest extends WP_UnitTestCase {
 		$target = self::factory()->user->create( array( 'role' => 'author' ) );
 		wp_set_current_user( $admin );
 
-		$_POST                            = array();
-		$_POST['pwseo_person_given_name'] = 'ShouldNotSave';
-		// No nonce field set.
+		$_POST = array( 'pwseo_person_given_name' => 'ShouldNotSave' );
 		$fields->save_fields( $target );
 
 		$this->assertSame( '', get_user_meta( $target, 'pwseo_person_given_name', true ) );
+	}
+
+	public function test_person_profile_save_denies_cross_user_edit_even_with_valid_nonce(): void {
+		$victim   = self::factory()->user->create( array( 'role' => 'author' ) );
+		$attacker = self::factory()->user->create( array( 'role' => 'author' ) );
+		update_user_meta( $victim, 'pwseo_person_given_name', 'Original' );
+
+		wp_set_current_user( $attacker );
+		$_POST = array( 'pwseo_person_profile_nonce' => wp_create_nonce( 'pwseo_person_profile' ), 'pwseo_person_given_name' => 'Hijacked' );
+		( new Person_Profile_Fields() )->save_fields( $victim );
+
+		$this->assertSame( 'Original', get_user_meta( $victim, 'pwseo_person_given_name', true ) );
+		wp_set_current_user( 0 );
 	}
 }

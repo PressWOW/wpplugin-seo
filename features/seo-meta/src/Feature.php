@@ -2,10 +2,6 @@
 /**
  * SEO Meta feature.
  *
- * Per-post SEO editor with title, description, and robots directives.
- * Outputs meta description, robots, and Open Graph tags on the frontend.
- * Includes connector architecture for bidirectional sync with Jetpack SEO.
- *
  * @package PressWOW\SEO\Features\SeoMeta
  */
 
@@ -18,465 +14,233 @@ use PressWOW\SEO\Contracts\Admin_Feature_Interface;
 use PressWOW\SEO\Contracts\Feature_Interface;
 use PressWOW\SEO\Contracts\Language_Provider_Interface;
 use PressWOW\SEO\Contracts\Settings_Feature_Interface;
+use PressWOW\SEO\Features\Post_Meta_Support;
 use PressWOW\SEO\Features\SchemaPost\Feature as Schema_Post_Feature;
+use PressWOW\SEO\Features\Settings_UI;
 use PressWOW\SEO\Features\SocialProfiles\Feature as Social_Profiles_Feature;
-use PressWOW\SEO\Services\Title_Resolver;
+use PressWOW\SEO\Options\Settings_Repository;
+use PressWOW\SEO\Schema\Site_Entity;
 use PressWOW\SEO\Services\Indexability_Policy;
+use PressWOW\SEO\Services\Title_Resolver;
 
 /**
- * SEO Meta feature implementation.
+ * Per-post SEO editor, meta/Open Graph/Twitter tags, robots directives, and oEmbed overrides.
  */
 class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Feature_Interface {
 
-	/**
-	 * Our meta keys.
-	 *
-	 * @var array<int, string>
-	 */
-	private const META_KEYS = array(
-		'_pwseo_title',
-		'_pwseo_description',
-		'_pwseo_noindex',
-		'_pwseo_nofollow',
-	);
+	/** @var array<int, string> */
+	private const META_KEYS = array( '_pwseo_title', '_pwseo_description', '_pwseo_noindex', '_pwseo_nofollow' );
 
-	/**
-	 * Allowed audience awareness levels for editorial SEO metadata.
-	 *
-	 * @var array<int, string>
-	 */
+	/** @var array<string, true> */
 	private const AUDIENCE_AWARENESS_LEVELS = array(
-		'problem-unaware',
-		'problem-aware',
-		'solution-aware',
-		'product-aware',
+		'problem-unaware' => true,
+		'problem-aware'   => true,
+		'solution-aware'  => true,
+		'product-aware'   => true,
 	);
 
-	/**
-	 * Jetpack SEO connector.
-	 *
-	 * @var Jetpack_Connector
-	 */
-	private Jetpack_Connector $jetpack_connector;
-
-	/**
-	 * Frontend admin-bar SEO dashboard.
-	 *
-	 * @var Admin_Bar_Dashboard
-	 */
-	private Admin_Bar_Dashboard $admin_bar_dashboard;
-
-	/**
-	 * Title resolver service.
-	 *
-	 * @var Title_Resolver|null
-	 */
-	private ?Title_Resolver $title_resolver = null;
-
-	/**
-	 * Shared indexability policy.
-	 *
-	 * @var Indexability_Policy|null
-	 */
+	private ?Jetpack_Connector $jetpack_connector     = null;
+	private ?Admin_Bar_Dashboard $admin_bar_dashboard = null;
+	private ?Title_Resolver $title_resolver           = null;
 	private ?Indexability_Policy $indexability_policy = null;
+	private ?Schema_Post_Feature $schema_post         = null;
 
-	/**
-	 * Schema-post feature bridge for author settings reuse.
-	 *
-	 * @var Schema_Post_Feature|null
-	 */
-	private ?Schema_Post_Feature $schema_post = null;
+	public function __construct( private Language_Provider_Interface $language_provider ) {}
 
-	/**
-	 * Constructor.
-	 *
-	 * @param Language_Provider_Interface $language_provider Language provider.
-	 */
-	public function __construct(
-		private Language_Provider_Interface $language_provider,
-	) {
-		$this->jetpack_connector   = new Jetpack_Connector();
-		$this->admin_bar_dashboard = new Admin_Bar_Dashboard(
-			fn( int $post_id ): bool => $this->resolve_noindex( $post_id ),
-			fn( int $post_id ): bool => $this->resolve_nofollow( $post_id ),
-		);
-	}
-
-	/**
-	 * Set the title resolver service.
-	 *
-	 * @param Title_Resolver $title_resolver Title resolver.
-	 * @return void
-	 */
 	public function set_title_resolver( Title_Resolver $title_resolver ): void {
 		$this->title_resolver = $title_resolver;
 	}
 
-	/**
-	 * Set the shared indexability policy.
-	 *
-	 * @param Indexability_Policy $policy Indexability policy.
-	 * @return void
-	 */
 	public function set_indexability_policy( Indexability_Policy $policy ): void {
 		$this->indexability_policy = $policy;
 	}
 
-	/**
-	 * Set the schema-post feature bridge.
-	 *
-	 * @param Schema_Post_Feature $feature Schema-post feature.
-	 * @return void
-	 */
 	public function set_schema_post_feature( Schema_Post_Feature $feature ): void {
 		$this->schema_post = $feature;
 	}
 
-	/**
-	 * Get feature name.
-	 *
-	 * @return string
-	 */
 	public function get_name(): string {
 		return __( 'Search Visibility', 'presswow-seo' );
 	}
 
-	/**
-	 * Get a beginner-friendly description for the settings page.
-	 *
-	 * @return string
-	 */
 	public function get_description(): string {
 		return __( 'Choose which content search engines can see and follow.', 'presswow-seo' );
 	}
 
-	/**
-	 * Register hooks (runs on all requests including REST).
-	 *
-	 * @return void
-	 */
 	public function register_hooks(): void {
-		add_action( 'init', array( $this, 'register_meta' ), 20 );
-		add_action( 'save_post', array( $this, 'handle_save_post' ), 20, 2 );
-
-		// Bulk editor integration.
+		add_action( 'init', array( $this, 'register_meta' ), 99 );
 		add_filter( 'pwbulk_register_fields', array( $this, 'register_bulk_fields' ), 10, 2 );
+		add_filter( 'oembed_response_data', array( $this, 'filter_oembed_response' ), 20, 4 );
 
-		// Frontend output.
 		if ( ! is_admin() ) {
 			add_filter( 'wp_robots', array( $this, 'filter_robots_directives' ) );
 			add_action( 'wp_head', array( $this, 'output_meta_tags' ), 2 );
-			$this->admin_bar_dashboard->register_hooks();
+			add_action( 'wp', array( $this, 'maybe_register_admin_bar' ) );
 		}
 
-		// oEmbed title override.
-		add_filter( 'oembed_response_data', array( $this, 'filter_oembed_response' ), 20, 4 );
-
-		// Connector reverse sync hooks.
-		$this->jetpack_connector->register_hooks();
+		if ( class_exists( 'Jetpack' ) ) {
+			add_action( 'save_post', array( $this, 'handle_save_post' ), 20, 2 );
+			$this->get_jetpack_connector()?->register_hooks();
+		}
 	}
 
-	/**
-	 * Register admin-only hooks (sidebar, import).
-	 *
-	 * @return void
-	 */
 	public function register_admin_hooks(): void {
 		add_action( 'enqueue_block_editor_assets', array( $this, 'enqueue_sidebar' ) );
-		add_action( 'load-post.php', array( $this, 'maybe_import_connector_data' ) );
-	}
-
-	// -------------------------------------------------------------------------
-	// Post Meta Registration
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Register post meta fields for REST API / Gutenberg access.
-	 *
-	 * @return void
-	 */
-	public function register_meta(): void {
-		$this->ensure_rest_meta_support();
-
-		$auth_callback = static function ( mixed $allowed, mixed $meta_key, mixed $object_id ): bool {
-			unset( $allowed, $meta_key );
-
-			if ( is_numeric( $object_id ) && (int) $object_id > 0 ) {
-				return current_user_can( 'edit_post', (int) $object_id );
-			}
-
-			return current_user_can( 'edit_posts' );
-		};
-
-		$string_args = array(
-			'type'              => 'string',
-			'single'            => true,
-			'show_in_rest'      => true,
-			'sanitize_callback' => 'sanitize_text_field',
-			'auth_callback'     => $auth_callback,
-			'default'           => '',
-		);
-
-		register_post_meta( '', '_pwseo_title', $string_args );
-
-		register_post_meta(
-			'',
-			'_pwseo_keywords',
-			array_merge(
-				$string_args,
-				array(
-					'sanitize_callback' => 'sanitize_textarea_field',
-				)
-			)
-		);
-
-		register_post_meta(
-			'',
-			'_pwseo_description',
-			array_merge(
-				$string_args,
-				array(
-					'sanitize_callback' => 'sanitize_textarea_field',
-				)
-			)
-		);
-
-		register_post_meta(
-			'',
-			'_pwseo_audience_awareness',
-			array(
-				'type'              => 'array',
-				'single'            => true,
-				'show_in_rest'      => array(
-					'schema' => array(
-						'type'  => 'array',
-						'items' => array( 'type' => 'string' ),
-					),
-				),
-				'sanitize_callback' => array( $this, 'sanitize_audience_awareness' ),
-				'auth_callback'     => $auth_callback,
-				'default'           => array(),
-			)
-		);
-
-		$bool_args = array(
-			'type'              => 'boolean',
-			'single'            => true,
-			'show_in_rest'      => true,
-			'sanitize_callback' => 'rest_sanitize_boolean',
-			'auth_callback'     => $auth_callback,
-			'default'           => false,
-		);
-
-		register_post_meta( '', '_pwseo_noindex', $bool_args );
-		register_post_meta( '', '_pwseo_nofollow', $bool_args );
-
-		register_post_meta(
-			'',
-			'_pwseo_audiences',
-			array(
-				'type'              => 'array',
-				'single'            => true,
-				'show_in_rest'      => array(
-					'schema' => array(
-						'type'    => 'array',
-						'items'   => array( 'type' => 'string' ),
-						'default' => array(),
-					),
-				),
-				'sanitize_callback' => array( $this, 'sanitize_audience_assignments' ),
-				'auth_callback'     => $auth_callback,
-				'default'           => array(),
-			)
-		);
-	}
-
-	/**
-	 * Ensure Gutenberg can read and save the registered meta fields.
-	 *
-	 * WordPress only exposes the REST `meta` property for post types that
-	 * support custom fields, so public REST post types need this support before
-	 * the editor schema is built.
-	 *
-	 * @return void
-	 */
-	private function ensure_rest_meta_support(): void {
-		foreach ( $this->get_public_post_types() as $post_type ) {
-			$post_type_object = get_post_type_object( $post_type );
-
-			if ( ! $post_type_object instanceof \WP_Post_Type || ! $post_type_object->show_in_rest ) {
-				continue;
-			}
-
-			if ( post_type_supports( $post_type, 'custom-fields' ) ) {
-				continue;
-			}
-
-			add_post_type_support( $post_type, 'custom-fields' );
+		if ( class_exists( 'Jetpack' ) ) {
+			add_action( 'load-post.php', array( $this, 'maybe_import_connector_data' ) );
 		}
 	}
 
+	public function maybe_register_admin_bar(): void {
+		if ( null !== $this->admin_bar_dashboard || ! is_user_logged_in() || ! current_user_can( 'edit_posts' ) ) {
+			return;
+		}
+
+		$this->admin_bar_dashboard = new Admin_Bar_Dashboard(
+			fn( int $post_id ): bool => ! $this->get_indexability_policy()->is_indexable( $post_id ),
+			fn( int $post_id ): bool => $this->get_indexability_policy()->is_nofollow( $post_id ),
+		);
+		$this->admin_bar_dashboard->register_hooks();
+	}
+
+	public function register_meta(): void {
+		foreach ( Settings_UI::public_content_post_types( 'objects' ) as $pt ) {
+			if ( $pt instanceof \WP_Post_Type && $pt->show_in_rest && ! post_type_supports( $pt->name, 'custom-fields' ) ) {
+				add_post_type_support( $pt->name, 'custom-fields' );
+			}
+		}
+
+		$list_rest = array(
+			'schema' => array(
+				'type'  => 'array',
+				'items' => array( 'type' => 'string' ),
+			),
+		);
+		$specs     = array(
+			'_pwseo_audience_awareness' => array(
+				'type'              => 'array',
+				'show_in_rest'      => $list_rest,
+				'sanitize_callback' => array( $this, 'sanitize_audience_awareness' ),
+				'default'           => array(),
+			),
+			'_pwseo_audiences'          => array(
+				'type'              => 'array',
+				'show_in_rest'      => $list_rest,
+				'sanitize_callback' => array( $this, 'sanitize_audience_assignments' ),
+				'default'           => array(),
+			),
+		);
+		$scalars   = array(
+			'_pwseo_title'       => array( 'string', 'sanitize_text_field', '' ),
+			'_pwseo_keywords'    => array( 'string', 'sanitize_textarea_field', '' ),
+			'_pwseo_description' => array( 'string', 'sanitize_textarea_field', '' ),
+			'_pwseo_noindex'     => array( 'boolean', 'rest_sanitize_boolean', false ),
+			'_pwseo_nofollow'    => array( 'boolean', 'rest_sanitize_boolean', false ),
+		);
+		foreach ( $scalars as $key => list( $type, $sanitizer, $default ) ) {
+			$specs[ $key ] = array(
+				'type'              => $type,
+				'sanitize_callback' => $sanitizer,
+				'default'           => $default,
+			);
+		}
+
+		Post_Meta_Support::register_post_meta_map( $specs );
+	}
+
+	/** @return array<int, string> */
+	public function sanitize_audience_awareness( mixed $value ): array {
+		return $this->sanitize_allowed_list( $value, self::AUDIENCE_AWARENESS_LEVELS );
+	}
+
+	/** @return array<int, string> */
+	public function sanitize_audience_assignments( mixed $value ): array {
+		return $this->sanitize_allowed_list( $value, array_fill_keys( array_column( $this->get_sidebar_audiences(), 'id' ), true ) );
+	}
+
 	/**
-	 * Sanitize stored audience awareness values.
-	 *
-	 * @param mixed $value Raw awareness values.
+	 * @param array<string, true> $allowed Allowed value map.
 	 * @return array<int, string>
 	 */
-	public function sanitize_audience_awareness( mixed $value ): array {
-		if ( ! is_array( $value ) ) {
+	private function sanitize_allowed_list( mixed $value, array $allowed ): array {
+		if ( ! is_array( $value ) || array() === $allowed ) {
 			return array();
 		}
 
 		$sanitized = array();
-
-		foreach ( $value as $level ) {
-			if ( ! is_scalar( $level ) && null !== $level ) {
-				continue;
-			}
-
-			$normalized = sanitize_text_field( (string) $level );
-
-			if ( in_array( $normalized, self::AUDIENCE_AWARENESS_LEVELS, true ) && ! in_array( $normalized, $sanitized, true ) ) {
-				$sanitized[] = $normalized;
+		foreach ( $value as $item ) {
+			$normalized = is_scalar( $item ) ? sanitize_text_field( (string) $item ) : '';
+			if ( '' !== $normalized && isset( $allowed[ $normalized ] ) ) {
+				$sanitized[ $normalized ] = $normalized;
 			}
 		}
 
-		return $sanitized;
+		return array_values( $sanitized );
 	}
 
-	// -------------------------------------------------------------------------
-	// Frontend Output
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Output meta tags in wp_head.
-	 *
-	 * @return void
-	 */
 	public function output_meta_tags(): void {
 		if ( is_singular() ) {
-			$post_id = get_queried_object_id();
-			$this->output_meta_description( $post_id );
-			$this->output_meta_author();
-			$this->output_open_graph( $post_id );
+			$post_id     = get_queried_object_id();
+			$description = (string) get_post_meta( $post_id, '_pwseo_description', true );
+			$author      = ( null !== $this->schema_post && $post_id > 0 )
+			? ( $this->schema_post->get_resolved_author( $post_id, '', false )['author'] ?? null )
+			: null;
+			$author_name = ( is_array( $author ) && is_string( $author['name'] ?? null ) ) ? $author['name'] : '';
+			$author_url  = ( is_array( $author ) && is_string( $author['url'] ?? null ) ) ? $author['url'] : '';
+
+			$this->emit_meta_tags(
+				array(
+					array( 'name', 'description', $description, false ),
+					array( 'name', 'author', $author_name, false ),
+				)
+			);
+			$this->output_open_graph( $post_id, $description, $author_url );
 			return;
 		}
 
-		// Non-singular pages: output author tag if global/website author resolves.
-		$this->output_meta_author();
+		$org           = Site_Entity::org_identity( $this->language_provider );
+		$custom_author = Settings_Repository::shared()->string( 'pwseo_schema_author_custom_name' );
+		$this->emit_meta_tags( array( array( 'name', 'author', '' !== $custom_author ? $custom_author : $org['name'], false ) ) );
 
 		if ( is_front_page() ) {
-			$this->output_open_graph_front_page();
+			$this->output_open_graph( null, (string) get_bloginfo( 'description' ), '', $org );
 		}
 	}
 
 	/**
-	 * Output meta description tag.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return void
-	 */
-	private function output_meta_description( int $post_id ): void {
-		$description = get_post_meta( $post_id, '_pwseo_description', true );
-
-		if ( '' === $description ) {
-			return;
-		}
-
-		printf(
-			'<meta name="description" content="%s">' . "\n",
-			esc_attr( $description )
-		);
-	}
-
-	/**
-	 * Output meta author tag.
-	 *
-	 * @return void
-	 */
-	private function output_meta_author(): void {
-		$author_name = $this->get_resolved_author_name();
-
-		if ( '' === $author_name ) {
-			return;
-		}
-
-		printf(
-			'<meta name="author" content="%s">' . "\n",
-			esc_attr( $author_name )
-		);
-	}
-
-	/**
-	 * Add resolved PressWOW directives to WordPress’s native robots array.
-	 *
-	 * Indexability comes from the shared policy. Nofollow keeps its existing
-	 * per-post, post-type, and global precedence on singular requests. Incoming
-	 * negative directives remain authoritative, and unrelated directives pass
-	 * through unchanged.
-	 *
 	 * @param mixed $robots Existing WordPress directives.
-	 * @return array<string, bool|string> Filtered WordPress directives.
+	 * @return array<string, bool|string>
 	 */
 	public function filter_robots_directives( mixed $robots ): array {
 		$robots   = is_array( $robots ) ? $robots : array();
-		$noindex  = ! $this->get_indexability_policy()->is_current_request_indexable();
-		$nofollow = is_singular() && $this->resolve_nofollow( get_queried_object_id() );
+		$policy   = $this->get_indexability_policy();
+		$noindex  = ! $policy->is_current_request_indexable();
+		$nofollow = is_singular() && $policy->is_nofollow( get_queried_object_id() );
 
 		if ( ! $noindex && ! $nofollow ) {
 			return $robots;
 		}
 
-		if ( ! empty( $robots['noindex'] ) ) {
-			unset( $robots['index'] );
-		}
-
-		if ( ! empty( $robots['nofollow'] ) ) {
-			unset( $robots['follow'] );
-		}
-
-		if ( $noindex ) {
-			unset( $robots['index'] );
-			$robots['noindex'] = true;
-		} elseif ( empty( $robots['index'] ) && empty( $robots['noindex'] ) ) {
-			$robots['index'] = true;
-		}
-
-		if ( $nofollow ) {
-			unset( $robots['follow'] );
-			$robots['nofollow'] = true;
-		} elseif ( empty( $robots['follow'] ) && empty( $robots['nofollow'] ) ) {
-			$robots['follow'] = true;
+		foreach (
+			array(
+				array( 'noindex', 'index', $noindex ),
+				array( 'nofollow', 'follow', $nofollow ),
+			) as list( $neg, $pos, $is_neg )
+		) {
+			if ( ! empty( $robots[ $neg ] ) ) {
+				unset( $robots[ $pos ] );
+			}
+			if ( $is_neg ) {
+				unset( $robots[ $pos ] );
+				$robots[ $neg ] = true;
+			} elseif ( empty( $robots[ $pos ] ) && empty( $robots[ $neg ] ) ) {
+				$robots[ $pos ] = true;
+			}
 		}
 
 		return $robots;
 	}
 
-	/**
-	 * Resolve noindex for a post through the shared policy.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return bool
-	 */
-	private function resolve_noindex( int $post_id ): bool {
-		return ! $this->get_indexability_policy()->is_indexable( $post_id );
-	}
-
-	/**
-	 * Resolve nofollow for a post through the shared policy.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return bool
-	 */
-	private function resolve_nofollow( int $post_id ): bool {
-		return $this->get_indexability_policy()->is_nofollow( $post_id );
-	}
-
-	/**
-	 * Return the policy injected by the feature loader.
-	 *
-	 * @return Indexability_Policy Indexability policy.
-	 */
 	private function get_indexability_policy(): Indexability_Policy {
 		if ( null === $this->indexability_policy ) {
 			throw new \LogicException( 'Indexability policy must be injected before SEO Meta is used.' );
@@ -486,337 +250,111 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 	}
 
 	/**
-	 * Output Open Graph tags for a singular post.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return void
+	 * @param array{name: string, url: string, logo_id: int, logo_url: string}|null $org Pre-resolved org identity.
 	 */
-	private function output_open_graph( int $post_id ): void {
+	private function output_open_graph( ?int $post_id, string $description, string $author_url = '', ?array $org = null ): void {
+		$org ??= Site_Entity::org_identity( $this->language_provider );
 		$title = null !== $this->title_resolver
 		? $this->title_resolver->resolve( null, 'social' )
-		: get_the_title( $post_id );
+		: ( null !== $post_id ? get_the_title( $post_id ) : $org['name'] );
 
-		$description = get_post_meta( $post_id, '_pwseo_description', true );
-		if ( '' === $description ) {
+		if ( null !== $post_id && '' === $description ) {
 			$description = get_the_excerpt( $post_id );
 		}
 
-		$type      = is_front_page() ? 'website' : 'article';
-		$url       = get_permalink( $post_id );
-		$site_name = $this->get_public_site_name();
-		$logo_url  = $this->get_public_logo_url();
-		$locale    = $this->get_open_graph_locale();
+		$type      = ( null === $post_id || is_front_page() ) ? 'website' : 'article';
+		$url       = null !== $post_id ? (string) get_permalink( $post_id ) : home_url( '/' );
+		$site_name = $org['name'];
+		$x_handle  = $this->get_x_handle();
 
-		printf( '<meta property="og:title" content="%s">' . "\n", esc_attr( $title ) );
+		$tags = array(
+			array( 'property', 'og:title', $title, false, true ),
+			array( 'property', 'og:description', $description, false ),
+			array( 'property', 'og:url', $url, true, true ),
+			array( 'property', 'og:type', $type, false, true ),
+			array( 'property', 'og:site_name', $site_name, false, true ),
+			array( 'property', 'og:logo', $org['logo_url'], true ),
+			array( 'property', 'og:locale', $this->get_open_graph_locale(), false ),
+		);
 
-		if ( '' !== $description ) {
-			printf( '<meta property="og:description" content="%s">' . "\n", esc_attr( $description ) );
+		if ( 'article' === $type && null !== $post_id ) {
+			$published = get_post_time( DATE_W3C, false, $post_id );
+			$modified  = get_post_modified_time( DATE_W3C, false, $post_id );
+			$tags[]    = array( 'property', 'article:published_time', is_string( $published ) ? $published : '', false );
+			$tags[]    = array( 'property', 'article:modified_time', is_string( $modified ) ? $modified : '', false );
+			$tags[]    = array( 'property', 'article:publisher', $site_name, false );
+			$tags[]    = array( 'property', 'article:author', $author_url, true );
 		}
 
-		printf( '<meta property="og:url" content="%s">' . "\n", esc_url( $url ) );
-		printf( '<meta property="og:type" content="%s">' . "\n", esc_attr( $type ) );
-		printf( '<meta property="og:site_name" content="%s">' . "\n", esc_attr( $site_name ) );
+		$tags[] = array( 'name', 'twitter:title', $title, false, true );
+		$tags[] = array( 'name', 'twitter:description', $description, false );
+		$tags[] = array( 'name', 'twitter:url', $url, true, true );
+		$tags[] = array( 'name', 'twitter:site', $x_handle, false );
+		$tags[] = array( 'name', 'twitter:creator', $x_handle, false );
 
-		if ( '' !== $logo_url ) {
-			printf( '<meta property="og:logo" content="%s">' . "\n", esc_url( $logo_url ) );
-		}
-
-		if ( '' !== $locale ) {
-			printf( '<meta property="og:locale" content="%s">' . "\n", esc_attr( $locale ) );
-		}
-
-		if ( 'article' === $type ) {
-			$this->output_open_graph_article_tags( $post_id, $site_name );
-		}
-
-		$this->output_twitter_tags( $title, $description, $url );
+		$this->emit_meta_tags( $tags );
 	}
 
-	/**
-	 * Output Open Graph tags for the blog listing front page.
-	 *
-	 * @return void
-	 */
-	private function output_open_graph_front_page(): void {
-		$title = null !== $this->title_resolver
-		? $this->title_resolver->resolve( null, 'social' )
-		: $this->get_public_site_name();
-
-		$description = get_bloginfo( 'description' );
-		$site_name   = $this->get_public_site_name();
-		$logo_url    = $this->get_public_logo_url();
-		$locale      = $this->get_open_graph_locale();
-		$url         = home_url( '/' );
-
-		printf( '<meta property="og:title" content="%s">' . "\n", esc_attr( $title ) );
-
-		if ( '' !== $description ) {
-			printf( '<meta property="og:description" content="%s">' . "\n", esc_attr( $description ) );
-		}
-
-		printf( '<meta property="og:url" content="%s">' . "\n", esc_url( $url ) );
-		printf( '<meta property="og:type" content="website">' . "\n" );
-		printf( '<meta property="og:site_name" content="%s">' . "\n", esc_attr( $site_name ) );
-
-		if ( '' !== $logo_url ) {
-			printf( '<meta property="og:logo" content="%s">' . "\n", esc_url( $logo_url ) );
-		}
-
-		if ( '' !== $locale ) {
-			printf( '<meta property="og:locale" content="%s">' . "\n", esc_attr( $locale ) );
-		}
-
-		$this->output_twitter_tags( $title, $description, $url );
-	}
-
-	/**
-	 * Output article-specific Open Graph tags.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return void
-	 */
-	private function output_open_graph_article_tags( int $post_id, string $site_name ): void {
-		$published_time = get_post_time( DATE_W3C, false, $post_id );
-		if ( '' !== $published_time ) {
-			printf( '<meta property="article:published_time" content="%s">' . "\n", esc_attr( $published_time ) );
-		}
-
-		$modified_time = get_post_modified_time( DATE_W3C, false, $post_id );
-		if ( '' !== $modified_time ) {
-			printf( '<meta property="article:modified_time" content="%s">' . "\n", esc_attr( $modified_time ) );
-		}
-
-		if ( '' !== $site_name ) {
-			printf( '<meta property="article:publisher" content="%s">' . "\n", esc_attr( $site_name ) );
-		}
-
-		$author_url = $this->get_open_graph_author_url( $post_id );
-		if ( '' !== $author_url ) {
-			printf( '<meta property="article:author" content="%s">' . "\n", esc_url( $author_url ) );
+	/** @param array<int, array{0: string, 1: string, 2: string, 3: bool, 4?: bool}> $tags Tag tuples. */
+	private function emit_meta_tags( array $tags ): void {
+		foreach ( $tags as $tag ) {
+			if ( '' !== $tag[2] || ! empty( $tag[4] ) ) {
+				printf( '<meta %s="%s" content="%s">' . "\n", esc_attr( $tag[0] ), esc_attr( $tag[1] ), $tag[3] ? esc_url( $tag[2] ) : esc_attr( $tag[2] ) );
+			}
 		}
 	}
 
-	/**
-	 * Output Twitter tags.
-	 *
-	 * @param string $title       Social title.
-	 * @param string $description Social description.
-	 * @param string $url         Canonical URL.
-	 * @return void
-	 */
-	private function output_twitter_tags( string $title, string $description, string $url ): void {
-		printf( '<meta name="twitter:title" content="%s">' . "\n", esc_attr( $title ) );
-
-		if ( '' !== $description ) {
-			printf( '<meta name="twitter:description" content="%s">' . "\n", esc_attr( $description ) );
-		}
-
-		printf( '<meta name="twitter:url" content="%s">' . "\n", esc_url( $url ) );
-
-		$x_handle = $this->get_x_handle();
-		if ( '' !== $x_handle ) {
-			printf( '<meta name="twitter:site" content="%s">' . "\n", esc_attr( $x_handle ) );
-			printf( '<meta name="twitter:creator" content="%s">' . "\n", esc_attr( $x_handle ) );
-		}
-	}
-
-	/**
-	 * Get the Open Graph locale from the active language provider.
-	 *
-	 * @return string
-	 */
 	private function get_open_graph_locale(): string {
 		$locale = $this->language_provider->get_language_locale( $this->language_provider->get_current_language() );
-		if ( '' === $locale ) {
-			return '';
-		}
+		$parts  = '' !== $locale ? array_values( array_filter( explode( '_', str_replace( '-', '_', $locale ) ) ) ) : array();
 
-		$locale = str_replace( '-', '_', $locale );
-		$parts  = array_values( array_filter( explode( '_', $locale ) ) );
-
-		if ( count( $parts ) < 2 ) {
-			return '';
-		}
-
-		return strtolower( $parts[0] ) . '_' . strtoupper( $parts[1] );
+		return count( $parts ) >= 2 ? strtolower( $parts[0] ) . '_' . strtoupper( $parts[1] ) : '';
 	}
 
-	/**
-	 * Get the public organization/site name from SEO settings.
-	 *
-	 * @return string
-	 */
-	private function get_public_site_name(): string {
-		$name = '';
-
-		if ( \PressWOW\SEO\Options\Settings_Repository::shared()->bool( 'pwseo_schema_org_name_custom' ) ) {
-			$lang = $this->language_provider->get_current_language();
-			$name = \PressWOW\SEO\Options\Settings_Repository::shared()->string( "pwseo_schema_org_name_{$lang}" );
-		}
-
-		if ( '' === $name ) {
-			$name = get_bloginfo( 'name' );
-		}
-
-		return $name;
-	}
-
-	/**
-	 * Get the public organization/site URL from SEO settings.
-	 *
-	 * @return string
-	 */
-	private function get_public_site_url(): string {
-		$url = '';
-
-		if ( \PressWOW\SEO\Options\Settings_Repository::shared()->bool( 'pwseo_schema_org_url_custom' ) ) {
-			$lang = $this->language_provider->get_current_language();
-			$url  = \PressWOW\SEO\Options\Settings_Repository::shared()->string( "pwseo_schema_org_url_{$lang}" );
-		}
-
-		if ( '' === $url ) {
-			$url = home_url( '/' );
-		}
-
-		return $url;
-	}
-
-	/**
-	 * Get the public organization logo URL from SEO settings.
-	 *
-	 * @return string
-	 */
-	private function get_public_logo_url(): string {
-		$logo_id = 0;
-
-		if ( \PressWOW\SEO\Options\Settings_Repository::shared()->bool( 'pwseo_schema_org_logo_custom' ) ) {
-			$logo_id = \PressWOW\SEO\Options\Settings_Repository::shared()->int( 'pwseo_schema_org_logo' );
-		}
-
-		if ( $logo_id <= 0 ) {
-			$logo_id = (int) get_theme_mod( 'custom_logo', 0 );
-		}
-
-		if ( $logo_id <= 0 ) {
-			return '';
-		}
-
-		$logo_url = wp_get_attachment_url( $logo_id );
-
-		return is_string( $logo_url ) ? $logo_url : '';
-	}
-
-	/**
-	 * Get the configured X handle from social profiles.
-	 *
-	 * @return string
-	 */
 	private function get_x_handle(): string {
-		$profiles = Social_Profiles_Feature::get_profiles();
-		$x_url    = $profiles['x'] ?? '';
-
-		if ( '' === $x_url ) {
+		$x_url = Social_Profiles_Feature::get_profiles()['x'] ?? '';
+		$host  = '' !== $x_url ? wp_parse_url( $x_url, PHP_URL_HOST ) : null;
+		if ( ! is_string( $host ) || ( ! str_ends_with( strtolower( $host ), 'x.com' ) && ! str_ends_with( strtolower( $host ), 'twitter.com' ) ) ) {
 			return '';
 		}
 
-		$host = wp_parse_url( $x_url, PHP_URL_HOST );
-		if ( ! is_string( $host ) || '' === $host ) {
-			return '';
-		}
+		$path     = wp_parse_url( $x_url, PHP_URL_PATH );
+		$segments = is_string( $path ) ? array_values( array_filter( explode( '/', trim( $path, '/' ) ) ) ) : array();
+		$handle   = array() !== $segments ? ltrim( $segments[0], '@' ) : '';
 
-		$host = strtolower( $host );
-		if ( ! str_ends_with( $host, 'x.com' ) && ! str_ends_with( $host, 'twitter.com' ) ) {
-			return '';
-		}
-
-		$path = wp_parse_url( $x_url, PHP_URL_PATH );
-		if ( ! is_string( $path ) || '' === $path ) {
-			return '';
-		}
-
-		$segments = array_values( array_filter( explode( '/', trim( $path, '/' ) ) ) );
-		if ( empty( $segments ) ) {
-			return '';
-		}
-
-		$handle = ltrim( $segments[0], '@' );
-		if ( 1 !== preg_match( '/^[A-Za-z0-9_]{1,15}$/', $handle ) ) {
-			return '';
-		}
-
-		return '@' . $handle;
+		return 1 === preg_match( '/^[A-Za-z0-9_]{1,15}$/', $handle ) ? '@' . $handle : '';
 	}
 
-	/**
-	 * Get a schema-backed author URL for Open Graph output.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return string
-	 */
-	private function get_open_graph_author_url( int $post_id ): string {
-		if ( null === $this->schema_post ) {
-			return '';
-		}
-
-		$author = $this->schema_post->get_open_graph_author( $post_id );
-		if ( ! is_array( $author ) ) {
-			return '';
-		}
-
-		$url = $author['url'] ?? '';
-
-		return is_string( $url ) ? $url : '';
-	}
-
-	/**
-	 * Get oEmbed author field overrides from resolved schema author settings.
-	 *
-	 * @param int $post_id Post ID.
-	 * @return array<string, string>
-	 */
+	/** @return array<string, string> */
 	private function get_oembed_author_overrides( int $post_id ): array {
-		if ( null === $this->schema_post ) {
+		$resolved = $this->schema_post?->get_resolved_author( $post_id, '', false );
+		$author   = is_array( $resolved['author'] ?? null ) ? $resolved['author'] : null;
+		if ( null === $author ) {
 			return array();
 		}
 
-		$resolved_author = $this->schema_post->get_resolved_author( $post_id );
-		$author          = $resolved_author['author'] ?? null;
-		if ( ! is_array( $author ) ) {
-			return array();
-		}
-
-		if ( 'website' === $resolved_author['source'] ) {
+		if ( 'website' === $resolved['source'] ) {
+			$org = Site_Entity::org_identity( $this->language_provider );
 			return array(
-				'author_name' => $this->get_public_site_name(),
-				'author_url'  => $this->get_public_site_url(),
+				'author_name' => $org['name'],
+				'author_url'  => $org['url'],
 			);
 		}
 
-		$name = $author['name'] ?? '';
-		if ( ! is_string( $name ) || '' === $name ) {
+		$name = is_string( $author['name'] ?? null ) ? $author['name'] : '';
+		if ( '' === $name ) {
 			return array();
 		}
 
-		$overrides = array(
-			'author_name' => $name,
-		);
-		$url       = $author['url'] ?? '';
-		if ( is_string( $url ) && '' !== $url ) {
-			$overrides['author_url'] = $url;
+		$overrides = array( 'author_name' => $name );
+		if ( is_string( $author['url'] ?? null ) && '' !== $author['url'] ) {
+			$overrides['author_url'] = $author['url'];
 		}
 
 		return $overrides;
 	}
 
-	/**
-	 * Filter oEmbed response data to use the resolved SEO title and author.
-	 *
-	 * @param mixed $data   Response data.
-	 * @param mixed $post   The post object.
-	 * @param mixed $width  Requested embed width.
-	 * @param mixed $height Requested embed height.
-	 * @return array<string, mixed> Modified response data.
-	 */
+	/** @return array<string, mixed> */
 	public function filter_oembed_response( mixed $data, mixed $post, mixed $width = 0, mixed $height = 0 ): array {
 		unset( $width, $height );
 
@@ -824,325 +362,101 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 		if ( ! $post instanceof \WP_Post ) {
 			return $data;
 		}
-		if ( null !== $this->title_resolver ) {
-			$title = $this->title_resolver->resolve( $post->ID, 'social' );
-			if ( '' !== $title ) {
-				$data['title'] = $title;
-			}
+
+		$title = $this->title_resolver?->resolve( $post->ID, 'social' ) ?? '';
+		if ( '' !== $title ) {
+			$data['title'] = $title;
 		}
 
-		$author_overrides = $this->get_oembed_author_overrides( $post->ID );
-		if ( array() !== $author_overrides ) {
-			$data = array_merge( $data, $author_overrides );
-		}
-
+		$data         = array_merge( $data, $this->get_oembed_author_overrides( $post->ID ) );
 		$data['type'] = 'link';
 		unset( $data['html'], $data['width'], $data['height'] );
 
 		return $data;
 	}
 
-	/**
-	 * Get resolved author name for meta tag output.
-	 *
-	 * Returns the author name resolved through the schema-post feature's
-	 * author resolution chain for singular requests, or a site-level name
-	 * (website/custom only) for non-singular requests.
-	 *
-	 * @return string Author name or empty string if unavailable.
-	 */
-	private function get_resolved_author_name(): string {
-		// Singular requests: use schema-post's author resolution.
-		if ( is_singular() ) {
-			if ( null === $this->schema_post ) {
-				return '';
-			}
-
-			$post_id = get_queried_object_id();
-			if ( ! $post_id ) {
-				return '';
-			}
-
-			$resolved_author = $this->schema_post->get_resolved_author( $post_id );
-			$author          = $resolved_author['author'] ?? null;
-			if ( ! is_array( $author ) ) {
-				return '';
-			}
-
-			$name = $author['name'] ?? '';
-
-			return is_string( $name ) ? $name : '';
+	private function get_jetpack_connector(): ?Jetpack_Connector {
+		if ( ! class_exists( 'Jetpack' ) ) {
+			return null;
 		}
 
-		// Non-singular frontend: resolve site-level name only.
-		// Check if global custom author name is set.
-		$custom_name = \PressWOW\SEO\Options\Settings_Repository::shared()->string( 'pwseo_schema_author_custom_name' );
-		if ( '' !== $custom_name ) {
-			return $custom_name;
-		}
+		$this->jetpack_connector ??= new Jetpack_Connector();
 
-		// Fall back to website/organization name.
-		return $this->get_public_site_name();
+		return $this->jetpack_connector;
 	}
 
-	// -------------------------------------------------------------------------
-	// Save Post
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Handle post save — connector sync.
-	 *
-	 * @param mixed $post_id Post ID.
-	 * @param mixed $post    Post object.
-	 * @return void
-	 */
 	public function handle_save_post( mixed $post_id, mixed $post ): void {
-		$post_id = is_numeric( $post_id ) ? (int) $post_id : 0;
-		if ( $post_id <= 0 || ! $post instanceof \WP_Post || wp_is_post_autosave( $post_id ) || wp_is_post_revision( $post_id ) ) {
+		$connector = $this->get_jetpack_connector();
+		$post_id   = is_numeric( $post_id ) ? (int) $post_id : 0;
+		if ( null === $connector
+			|| ! $connector->is_active()
+			|| $post_id <= 0
+			|| ! $post instanceof \WP_Post
+			|| wp_is_post_autosave( $post_id )
+			|| wp_is_post_revision( $post_id )
+			|| ! isset( Settings_UI::public_content_post_types( 'names' )[ $post->post_type ] )
+		) {
 			return;
 		}
 
-		if ( ! in_array( $post->post_type, $this->get_public_post_types(), true ) ) {
-			return;
-		}
-
-		// Push to Jetpack connector.
 		$data = array();
 		foreach ( self::META_KEYS as $key ) {
 			$data[ $key ] = get_post_meta( $post_id, $key, true );
 		}
-
-		if ( $this->jetpack_connector->is_active() ) {
-			$this->jetpack_connector->write_meta( $post_id, $data );
-		}
+		$connector->write_meta( $post_id, $data );
 	}
 
-	// -------------------------------------------------------------------------
-	// Connector Import
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Import data from connectors when editing a post for the first time.
-	 *
-	 * Runs on load-post.php (admin page load for both classic and Gutenberg).
-	 *
-	 * @return void
-	 */
 	public function maybe_import_connector_data(): void {
+		$connector = $this->get_jetpack_connector();
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$raw_post_id = $_GET['post'] ?? null;
 		$post_id     = is_scalar( $raw_post_id ) ? absint( wp_unslash( (string) $raw_post_id ) ) : 0;
-
-		if ( 0 === $post_id ) {
+		if ( null === $connector || ! $connector->is_active() || 0 === $post_id || ! current_user_can( 'edit_post', $post_id ) ) {
 			return;
 		}
 
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		if ( '' !== get_post_meta( $post_id, '_pwseo_title', true )
+			|| '' !== get_post_meta( $post_id, '_pwseo_description', true )
+			|| metadata_exists( 'post', $post_id, '_pwseo_noindex' )
+			|| metadata_exists( 'post', $post_id, '_pwseo_nofollow' )
+		) {
 			return;
 		}
 
-		// If we already have any data, skip import.
-		$title    = get_post_meta( $post_id, '_pwseo_title', true );
-		$desc     = get_post_meta( $post_id, '_pwseo_description', true );
-		$noindex  = metadata_exists( 'post', $post_id, '_pwseo_noindex' );
-		$nofollow = metadata_exists( 'post', $post_id, '_pwseo_nofollow' );
-
-		if ( '' !== $title || '' !== $desc || $noindex || $nofollow ) {
-			return;
-		}
-
-		if ( ! $this->jetpack_connector->is_active() ) {
-			return;
-		}
-
-		$data     = $this->jetpack_connector->read_meta( $post_id );
-		$filtered = array_filter(
-			$data,
-			fn( $v ) => '' !== $v && false !== $v
-		);
-
-		foreach ( $filtered as $key => $val ) {
-			update_post_meta(
-				$post_id,
-				$key,
-				is_string( $val ) || is_array( $val ) ? wp_slash( $val ) : $val
-			);
+		foreach ( $connector->read_meta( $post_id ) as $key => $val ) {
+			if ( '' !== $val && false !== $val ) {
+				update_post_meta( $post_id, $key, is_string( $val ) || is_array( $val ) ? wp_slash( $val ) : $val );
+			}
 		}
 	}
 
-	// -------------------------------------------------------------------------
-	// Gutenberg Sidebar
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Get audiences for sidebar consumption.
-	 *
-	 * Reads the saved pwseo_audiences option and returns lightweight items
-	 * with only `id` and `name`, filtering out invalid entries.
-	 *
-	 * @return array<int, array{id: string, name: string}>
-	 */
+	/** @return array<int, array{id: string, name: string}> */
 	public function get_sidebar_audiences(): array {
-		$raw   = \PressWOW\SEO\Options\Settings_Repository::shared()->array( 'pwseo_audiences' );
 		$items = array();
-		foreach ( $raw as $id => $audience ) {
-			if ( ! is_string( $id ) || '' === $id ) {
-				continue;
+		foreach ( Settings_Repository::shared()->array( 'pwseo_audiences' ) as $id => $audience ) {
+			$name = ( is_string( $id ) && '' !== $id && is_array( $audience ) && is_string( $audience['name'] ?? null ) )
+			? sanitize_text_field( $audience['name'] )
+			: '';
+			if ( '' !== $name ) {
+				$items[] = array(
+					'id'   => $id,
+					'name' => $name,
+				);
 			}
-			if ( ! is_array( $audience ) ) {
-				continue;
-			}
-			$name = is_string( $audience['name'] ?? null ) ? sanitize_text_field( $audience['name'] ) : '';
-			if ( '' === $name ) {
-				continue;
-			}
-			$items[] = array(
-				'id'   => $id,
-				'name' => $name,
-			);
 		}
 
 		return $items;
 	}
 
-	/**
-	 * Sanitize audience assignment values saved to post meta.
-	 *
-	 * Accepts arrays only, sanitizes each scalar ID, drops empties,
-	 * filters to known audience IDs, dedupes, and returns array values.
-	 *
-	 * @param mixed $value Raw value from REST / meta save.
-	 * @return array<int, string>
-	 */
-	public function sanitize_audience_assignments( mixed $value ): array {
-		if ( ! is_array( $value ) ) {
-			return array();
-		}
-
-		$valid_ids = array_column( $this->get_sidebar_audiences(), 'id' );
-
-		$sanitized = array();
-		foreach ( $value as $item ) {
-			if ( ! is_scalar( $item ) ) {
-				continue;
-			}
-			$id = sanitize_text_field( (string) $item );
-			if ( '' === $id ) {
-				continue;
-			}
-			if ( ! in_array( $id, $valid_ids, true ) ) {
-				continue;
-			}
-			$sanitized[] = $id;
-		}
-
-		return array_values( array_unique( $sanitized ) );
-	}
-
-	/**
-	 * Get audience options for Bulk Editor multi-select fields.
-	 *
-	 * @return array<string, string>
-	 */
-	private function get_bulk_audience_options(): array {
-		$options = array();
-
-		foreach ( $this->get_sidebar_audiences() as $audience ) {
-			$options[ $audience['id'] ] = $audience['name'];
-		}
-
-		return $options;
-	}
-
-	/**
-	 * Get awareness options for Bulk Editor multi-select fields.
-	 *
-	 * @return array<string, string>
-	 */
-	private function get_bulk_audience_awareness_options(): array {
-		return array(
-			'problem-unaware' => __( 'Problem unaware', 'presswow-seo' ),
-			'problem-aware'   => __( 'Problem aware', 'presswow-seo' ),
-			'solution-aware'  => __( 'Solution aware', 'presswow-seo' ),
-			'product-aware'   => __( 'Product aware', 'presswow-seo' ),
-		);
-	}
-
-	/**
-	 * Validate audience IDs submitted through the Bulk Editor.
-	 *
-	 * @param mixed $value Raw submitted value.
-	 * @return true|\WP_Error
-	 */
-	private function validate_bulk_audience_values( mixed $value ): true|\WP_Error {
-		if ( ! is_array( $value ) ) {
-			return new \WP_Error( 'invalid_bulk_audience_payload', __( 'Audience selection must be submitted as an array.', 'presswow-seo' ) );
-		}
-
-		$allowed = array_keys( $this->get_bulk_audience_options() );
-
-		foreach ( $value as $item ) {
-			if ( ! is_scalar( $item ) && null !== $item ) {
-				return new \WP_Error( 'invalid_bulk_audience_value', __( 'Audience selection contains an invalid value.', 'presswow-seo' ) );
-			}
-
-			$normalized = sanitize_text_field( (string) $item );
-
-			if ( '' === $normalized || ! in_array( $normalized, $allowed, true ) ) {
-				return new \WP_Error( 'unknown_bulk_audience_value', __( 'Audience selection contains an unknown audience.', 'presswow-seo' ) );
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Validate awareness levels submitted through the Bulk Editor.
-	 *
-	 * @param mixed $value Raw submitted value.
-	 * @return true|\WP_Error
-	 */
-	private function validate_bulk_awareness_values( mixed $value ): true|\WP_Error {
-		if ( ! is_array( $value ) ) {
-			return new \WP_Error( 'invalid_bulk_awareness_payload', __( 'Audience awareness must be submitted as an array.', 'presswow-seo' ) );
-		}
-
-		$allowed = array_keys( $this->get_bulk_audience_awareness_options() );
-
-		foreach ( $value as $item ) {
-			if ( ! is_scalar( $item ) && null !== $item ) {
-				return new \WP_Error( 'invalid_bulk_awareness_value', __( 'Audience awareness contains an invalid value.', 'presswow-seo' ) );
-			}
-
-			$normalized = sanitize_text_field( (string) $item );
-
-			if ( '' === $normalized || ! in_array( $normalized, $allowed, true ) ) {
-				return new \WP_Error( 'unknown_bulk_awareness_value', __( 'Audience awareness contains an unknown level.', 'presswow-seo' ) );
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Enqueue the Gutenberg sidebar script.
-	 *
-	 * @return void
-	 */
 	public function enqueue_sidebar(): void {
 		$asset_file = PWSEO_PATH . 'build/seo-sidebar/index.asset.php';
-
 		if ( ! file_exists( $asset_file ) ) {
 			return;
 		}
 
-		$asset = require $asset_file;
-
-		// Add pwai-gutenberg as optional dependency when available.
-		$dependencies = $asset['dependencies'];
-		if ( wp_script_is( 'pwai-gutenberg', 'registered' ) || wp_script_is( 'pwai-gutenberg', 'enqueued' ) ) {
-			$dependencies[] = 'pwai-gutenberg';
-		}
+		$asset        = require $asset_file;
+		$has_ai       = wp_script_is( 'pwai-gutenberg', 'registered' ) || wp_script_is( 'pwai-gutenberg', 'enqueued' );
+		$dependencies = $has_ai ? array_merge( $asset['dependencies'], array( 'pwai-gutenberg' ) ) : $asset['dependencies'];
 
 		wp_enqueue_script(
 			'pwseo-seo-sidebar',
@@ -1155,21 +469,15 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 			)
 		);
 
-		// Pass title suffix length for the character counter + AI prompts.
-		$sep_key   = \PressWOW\SEO\Options\Settings_Repository::shared()->string( 'pwseo_title_separator', Title_Resolver::DEFAULTS['pwseo_title_separator'] );
-		$separator = 'custom' === $sep_key
-		? \PressWOW\SEO\Options\Settings_Repository::shared()->string( 'pwseo_title_separator_custom', '|' )
-		: ( Title_Resolver::SEPARATOR_PRESETS[ $sep_key ] ?? '|' );
-		$site_name = $this->get_public_site_name();
-		$suffix    = ' ' . $separator . ' ' . $site_name;
-
-		$config = array(
-			'titleSuffixLength' => mb_strlen( $suffix ),
-			'titleSuffix'       => $suffix,
+		$separator = ( $this->title_resolver ?? new Title_Resolver( $this->language_provider ) )->get_title_separator( 'title' );
+		$suffix    = ' ' . $separator . ' ' . Site_Entity::org_identity( $this->language_provider )['name'];
+		$config    = array(
+			'titleSuffixLength'    => mb_strlen( $suffix ),
+			'titleSuffix'          => $suffix,
+			'audiences'            => $this->get_sidebar_audiences(),
+			'audiencesSettingsUrl' => admin_url( 'options-general.php?page=pwseo-audiences' ),
 		);
-
-		// Include AI template paths when presswow-ai provides the Gutenberg component.
-		if ( wp_script_is( 'pwai-gutenberg', 'registered' ) || wp_script_is( 'pwai-gutenberg', 'enqueued' ) ) {
+		if ( $has_ai ) {
 			$config['aiTemplatePaths'] = array(
 				'title'       => '/plugins/presswow-seo/prompt-templates/field-seo-title',
 				'keywords'    => '/plugins/presswow-seo/prompt-templates/field-seo-keywords',
@@ -1177,374 +485,195 @@ class Feature implements Feature_Interface, Admin_Feature_Interface, Settings_Fe
 			);
 		}
 
-		$config['audiences']            = $this->get_sidebar_audiences();
-		$config['audiencesSettingsUrl'] = admin_url( 'options-general.php?page=pwseo-audiences' );
-
-		wp_add_inline_script(
-			'pwseo-seo-sidebar',
-			'var pwseoSeoMeta = ' . wp_json_encode( $config, JSON_HEX_TAG | JSON_UNESCAPED_UNICODE ) . ';',
-			'before'
-		);
+		wp_add_inline_script( 'pwseo-seo-sidebar', 'var pwseoSeoMeta = ' . wp_json_encode( $config, JSON_HEX_TAG | JSON_UNESCAPED_UNICODE ) . ';', 'before' );
 	}
 
-	// -------------------------------------------------------------------------
-	// Bulk Editor Integration
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Get bulk editor character recommendations for the SEO title field.
-	 *
-	 * @return array<string, mixed>
-	 */
-	private function get_bulk_title_character_recommendations(): array {
-		return array(
-			'optimal' => array(
-				'label' => '50-60',
-			),
-			'buckets' => array(
-				'red'    => array(
-					array(
-						'operator' => 'lte',
-						'value'    => 0,
-					),
-					array(
-						'operator' => 'gt',
-						'value'    => 60,
-					),
-				),
-				'yellow' => array(
-					array(
-						'operator' => 'between',
-						'min'      => 1,
-						'max'      => 49,
-					),
-				),
-				'green'  => array(
-					array(
-						'operator' => 'between',
-						'min'      => 50,
-						'max'      => 60,
-					),
-				),
-			),
-		);
-	}
-
-	/**
-	 * Get bulk editor character recommendations for the SEO description field.
-	 *
-	 * @return array<string, mixed>
-	 */
-	private function get_bulk_description_character_recommendations(): array {
-		return array(
-			'optimal' => array(
-				'label' => '120-160',
-			),
-			'buckets' => array(
-				'red'    => array(
-					array(
-						'operator' => 'lte',
-						'value'    => 0,
-					),
-					array(
-						'operator' => 'gt',
-						'value'    => 160,
-					),
-				),
-				'yellow' => array(
-					array(
-						'operator' => 'between',
-						'min'      => 1,
-						'max'      => 119,
-					),
-				),
-				'green'  => array(
-					array(
-						'operator' => 'between',
-						'min'      => 120,
-						'max'      => 160,
-					),
-				),
-			),
-		);
-	}
-
-	/**
-	 * Register SEO fields with the PressWOW Bulk Editor.
-	 *
-	 * @param mixed $fields   Existing field definitions.
-	 * @param mixed $post_type Current post type.
-	 * @return array<int, array<string, mixed>>
-	 */
+	/** @return array<int, array<string, mixed>> */
 	public function register_bulk_fields( mixed $fields, mixed $post_type ): array {
 		$fields = is_array( $fields ) ? $fields : array();
-		if ( ! is_string( $post_type ) || ! in_array( $post_type, $this->get_public_post_types(), true ) ) {
+		if ( ! is_string( $post_type ) || ! isset( Settings_UI::public_content_post_types( 'names' )[ $post_type ] ) ) {
 			return $fields;
 		}
 
-		$fields[] = array(
-			'name'                      => __( 'SEO Title', 'presswow-seo' ),
-			'key'                       => '_pwseo_title',
-			'type'                      => 'text',
-			'field_type'                => 'meta',
-			'default'                   => true,
-			'ai'                        => true,
-			'character_recommendations' => $this->get_bulk_title_character_recommendations(),
+		$audience_options  = array_column( $this->get_sidebar_audiences(), 'name', 'id' );
+		$awareness_options = array(
+			'problem-unaware' => __( 'Problem unaware', 'presswow-seo' ),
+			'problem-aware'   => __( 'Problem aware', 'presswow-seo' ),
+			'solution-aware'  => __( 'Solution aware', 'presswow-seo' ),
+			'product-aware'   => __( 'Product aware', 'presswow-seo' ),
+		);
+		$sync_validator    = fn( string $key ): \Closure =>
 			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'                  => fn( mixed $value, int $post_id, array $field_def ): true =>
-				$this->validate_and_sync_connector( '_pwseo_title', $value, $post_id ),
-		);
+			fn( mixed $value, int $post_id, array $field_def ): true => $this->validate_and_sync_connector( $key, $value, $post_id );
 
-		$fields[] = array(
-			'name'       => __( 'SEO Keywords', 'presswow-seo' ),
-			'key'        => '_pwseo_keywords',
-			'type'       => 'textarea',
-			'field_type' => 'meta',
-			'default'    => true,
-			'ai'         => true,
-		);
-
-		$fields[] = array(
-			'name'                      => __( 'SEO Description', 'presswow-seo' ),
-			'key'                       => '_pwseo_description',
-			'type'                      => 'textarea',
-			'field_type'                => 'meta',
-			'default'                   => true,
-			'ai'                        => true,
-			'character_recommendations' => $this->get_bulk_description_character_recommendations(),
-			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'                  => fn( mixed $value, int $post_id, array $field_def ): true =>
-				$this->validate_and_sync_connector( '_pwseo_description', $value, $post_id ),
-		);
-
-		$fields[] = array(
-			'name'        => __( 'Audience selection', 'presswow-seo' ),
-			'key'         => '_pwseo_audiences',
+		$multi_select = static fn( string $name, string $key, array $options, string $empty_label, string $code_prefix ): array => array(
+			'name'        => $name,
+			'key'         => $key,
 			'type'        => 'multi_select',
-			'field_type'  => 'meta',
-			'options'     => $this->get_bulk_audience_options(),
+			'options'     => $options,
 			'operations'  => array( 'set', 'add', 'remove' ),
-			'empty_label' => __( 'No audiences', 'presswow-seo' ),
+			'empty_label' => $empty_label,
 			'default'     => true,
 			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'    => fn( mixed $value, int $post_id, array $field_def ): true|\WP_Error => $this->validate_bulk_audience_values( $value ),
+			'validate'    => static fn( mixed $value, int $post_id, array $field_def ): true|\WP_Error => Post_Meta_Support::validate_bulk_multi_select( $value, array_keys( $options ), $code_prefix, $name, true ),
 		);
 
-		$fields[] = array(
-			'name'        => __( 'Audience awareness', 'presswow-seo' ),
-			'key'         => '_pwseo_audience_awareness',
-			'type'        => 'multi_select',
-			'field_type'  => 'meta',
-			'options'     => $this->get_bulk_audience_awareness_options(),
-			'operations'  => array( 'set', 'add', 'remove' ),
-			'empty_label' => __( 'No awareness levels', 'presswow-seo' ),
-			'default'     => true,
-			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'    => fn( mixed $value, int $post_id, array $field_def ): true|\WP_Error => $this->validate_bulk_awareness_values( $value ),
+		// Tuple: [name, key, type, default, ai, sync, char_range].
+		$scalar_specs = array(
+			array( __( 'SEO Title', 'presswow-seo' ), '_pwseo_title', 'text', true, true, true, array( 50, 60 ) ),
+			array( __( 'SEO Keywords', 'presswow-seo' ), '_pwseo_keywords', 'textarea', true, true, false, null ),
+			array( __( 'SEO Description', 'presswow-seo' ), '_pwseo_description', 'textarea', true, true, true, array( 120, 160 ) ),
+			array( __( 'SEO Noindex', 'presswow-seo' ), '_pwseo_noindex', 'checkbox', false, false, true, null ),
+			array( __( 'SEO Nofollow', 'presswow-seo' ), '_pwseo_nofollow', 'checkbox', false, false, true, null ),
 		);
 
-		$fields[] = array(
-			'name'       => __( 'SEO Noindex', 'presswow-seo' ),
-			'key'        => '_pwseo_noindex',
-			'type'       => 'checkbox',
-			'field_type' => 'meta',
-			'default'    => false,
-			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'   => fn( mixed $value, int $post_id, array $field_def ): true =>
-				$this->validate_and_sync_connector( '_pwseo_noindex', $value, $post_id ),
+		$defs = array();
+		foreach ( $scalar_specs as list( $name, $key, $type, $default, $ai, $sync, $range ) ) {
+			$def = array(
+				'name'    => $name,
+				'key'     => $key,
+				'type'    => $type,
+				'default' => $default,
+			);
+			if ( $ai ) {
+				$def['ai'] = true;
+			}
+			if ( is_array( $range ) ) {
+				$def['character_recommendations'] = $this->build_char_recommendations( $range[0], $range[1] );
+			}
+			if ( $sync ) {
+				$def['validate'] = $sync_validator( $key );
+			}
+			$defs[] = $def;
+		}
+		array_splice(
+			$defs,
+			3,
+			0,
+			array(
+				$multi_select( __( 'Audience selection', 'presswow-seo' ), '_pwseo_audiences', $audience_options, __( 'No audiences', 'presswow-seo' ), 'pwseo_bulk_audience' ),
+				$multi_select( __( 'Audience awareness', 'presswow-seo' ), '_pwseo_audience_awareness', $awareness_options, __( 'No awareness levels', 'presswow-seo' ), 'pwseo_bulk_awareness' ),
+			)
 		);
 
-		$fields[] = array(
-			'name'       => __( 'SEO Nofollow', 'presswow-seo' ),
-			'key'        => '_pwseo_nofollow',
-			'type'       => 'checkbox',
-			'field_type' => 'meta',
-			'default'    => false,
-			// phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- Bulk editor validators share a common callback signature.
-			'validate'   => fn( mixed $value, int $post_id, array $field_def ): true =>
-				$this->validate_and_sync_connector( '_pwseo_nofollow', $value, $post_id ),
-		);
+		foreach ( $defs as $def ) {
+			$def['field_type'] = 'meta';
+			$fields[]          = $def;
+		}
 
 		return $fields;
 	}
 
-	/**
-	 * Validate a bulk editor value and sync to connectors.
-	 *
-	 * The bulk editor REST endpoint does not fire save_post, so the normal
-	 * connector push in handle_save_post() is skipped. This callback keeps
-	 * Jetpack (and future connectors) in sync during bulk edits.
-	 *
-	 * @param string $meta_key Meta key being saved.
-	 * @param mixed  $value    New value.
-	 * @param int    $post_id  Post ID.
-	 * @return true
-	 */
+	/** @return array<string, mixed> */
+	private function build_char_recommendations( int $min, int $max ): array {
+		$between = static fn( int $lo, int $hi ): array => array(
+			array(
+				'operator' => 'between',
+				'min'      => $lo,
+				'max'      => $hi,
+			),
+		);
+
+		return array(
+			'optimal' => array( 'label' => "{$min}-{$max}" ),
+			'buckets' => array(
+				'red'    => array(
+					array(
+						'operator' => 'lte',
+						'value'    => 0,
+					),
+					array(
+						'operator' => 'gt',
+						'value'    => $max,
+					),
+				),
+				'yellow' => $between( 1, $min - 1 ),
+				'green'  => $between( $min, $max ),
+			),
+		);
+	}
+
 	private function validate_and_sync_connector( string $meta_key, mixed $value, int $post_id ): true {
-		if ( $this->jetpack_connector->is_active() ) {
-			$this->jetpack_connector->write_meta( $post_id, array( $meta_key => $value ) );
+		$connector = $this->get_jetpack_connector();
+		if ( null !== $connector && $connector->is_active() ) {
+			$connector->write_meta( $post_id, array( $meta_key => $value ) );
 		}
 
 		return true;
 	}
 
-	// -------------------------------------------------------------------------
-	// Settings (Default Robots)
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Render the settings form content.
-	 *
-	 * @return void
-	 */
 	public function render_settings(): void {
-		$global_noindex  = \PressWOW\SEO\Options\Settings_Repository::shared()->bool( 'pwseo_robots_global_noindex' );
-		$global_nofollow = \PressWOW\SEO\Options\Settings_Repository::shared()->bool( 'pwseo_robots_global_nofollow' );
-		$post_types      = get_post_types( array( 'public' => true ), 'objects' );
+		$settings = Settings_Repository::shared();
+		Settings_UI::section( __( 'Search Engine Defaults', 'presswow-seo' ), false );
 
-		?>
-		<div class="pwseo-section-heading">
-		<?php esc_html_e( 'Search Engine Defaults', 'presswow-seo' ); ?>
-		</div>
+		echo '<div class="pwseo-field"><span class="pwseo-field__label">' . esc_html__( 'Global Defaults', 'presswow-seo' ) . '</span>';
+		foreach (
+			array(
+				'pwseo_robots_global_noindex'  => __( 'Hide all content from search engines by default', 'presswow-seo' ),
+				'pwseo_robots_global_nofollow' => __( 'Tell search engines not to follow links by default', 'presswow-seo' ),
+			) as $key => $label
+		) {
+			// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- checked() outputs safe attribute.
+			echo '<div class="pwseo-field__checkbox-group"><label><input type="checkbox" name="' . esc_attr( $key ) . '" value="1" ' . checked( $settings->bool( $key ), true, false ) . '> ' . esc_html( $label ) . '</label></div>';
+		}
+		echo '</div>';
 
-		<!-- Global defaults -->
-		<div class="pwseo-field">
-			<span class="pwseo-field__label"><?php esc_html_e( 'Global Defaults', 'presswow-seo' ); ?></span>
+		$option_sets = array(
+			'index'  => array(
+				'global'  => __( 'Use default', 'presswow-seo' ),
+				'index'   => __( 'Show in search', 'presswow-seo' ),
+				'noindex' => __( 'Hide from search', 'presswow-seo' ),
+			),
+			'follow' => array(
+				'global'   => __( 'Use default', 'presswow-seo' ),
+				'follow'   => __( 'Follow links', 'presswow-seo' ),
+				'nofollow' => __( 'Don\'t follow links', 'presswow-seo' ),
+			),
+		);
 
-			<div class="pwseo-field__checkbox-group">
-				<label>
-					<input
-						type="checkbox"
-						name="pwseo_robots_global_noindex"
-						value="1"
-		<?php checked( $global_noindex ); ?>
-					>
-		<?php esc_html_e( 'Hide all content from search engines by default', 'presswow-seo' ); ?>
-				</label>
-			</div>
+		echo '<div class="pwseo-field"><span class="pwseo-field__label">' . esc_html__( 'Exceptions by Content Type', 'presswow-seo' ) . '</span>';
+		echo '<p class="pwseo-field__description">' . esc_html__( 'Set different rules for specific content types.', 'presswow-seo' ) . '</p>';
+		echo '<table class="pwseo-robots-overrides"><thead><tr><th>' . esc_html__( 'Post Type', 'presswow-seo' ) . '</th><th>' . esc_html__( 'Index', 'presswow-seo' ) . '</th><th>' . esc_html__( 'Follow', 'presswow-seo' ) . '</th></tr></thead><tbody>';
 
-			<div class="pwseo-field__checkbox-group">
-				<label>
-					<input
-						type="checkbox"
-						name="pwseo_robots_global_nofollow"
-						value="1"
-		<?php checked( $global_nofollow ); ?>
-					>
-		<?php esc_html_e( 'Tell search engines not to follow links by default', 'presswow-seo' ); ?>
-				</label>
-			</div>
-		</div>
-
-		<!-- Per post type overrides -->
-		<div class="pwseo-field">
-			<span class="pwseo-field__label"><?php esc_html_e( 'Exceptions by Content Type', 'presswow-seo' ); ?></span>
-			<p class="pwseo-field__description">
-		<?php esc_html_e( 'Set different rules for specific content types.', 'presswow-seo' ); ?>
-			</p>
-			<table class="pwseo-robots-overrides">
-				<thead>
-					<tr>
-						<th><?php esc_html_e( 'Post Type', 'presswow-seo' ); ?></th>
-						<th><?php esc_html_e( 'Index', 'presswow-seo' ); ?></th>
-						<th><?php esc_html_e( 'Follow', 'presswow-seo' ); ?></th>
-					</tr>
-				</thead>
-				<tbody>
-		<?php
-		foreach ( $post_types as $pt ) :
-			if ( 'attachment' === $pt->name ) {
+		foreach ( Settings_UI::public_content_post_types( 'objects' ) as $pt ) {
+			if ( ! $pt instanceof \WP_Post_Type ) {
 				continue;
 			}
-			$index_val  = \PressWOW\SEO\Options\Settings_Repository::shared()->get( "pwseo_robots_{$pt->name}_index", 'global' );
-			$follow_val = \PressWOW\SEO\Options\Settings_Repository::shared()->get( "pwseo_robots_{$pt->name}_follow", 'global' );
-			?>
-						<tr>
-							<td><?php echo esc_html( $pt->labels->singular_name ); ?></td>
-							<td>
-								<select name="pwseo_robots_<?php echo esc_attr( $pt->name ); ?>_index">
-									<option value="global" <?php selected( $index_val, 'global' ); ?>>
-			<?php esc_html_e( 'Use default', 'presswow-seo' ); ?>
-									</option>
-									<option value="index" <?php selected( $index_val, 'index' ); ?>>
-			<?php esc_html_e( 'Show in search', 'presswow-seo' ); ?>
-									</option>
-									<option value="noindex" <?php selected( $index_val, 'noindex' ); ?>>
-			<?php esc_html_e( 'Hide from search', 'presswow-seo' ); ?>
-									</option>
-								</select>
-							</td>
-							<td>
-								<select name="pwseo_robots_<?php echo esc_attr( $pt->name ); ?>_follow">
-									<option value="global" <?php selected( $follow_val, 'global' ); ?>>
-			<?php esc_html_e( 'Use default', 'presswow-seo' ); ?>
-									</option>
-									<option value="follow" <?php selected( $follow_val, 'follow' ); ?>>
-			<?php esc_html_e( 'Follow links', 'presswow-seo' ); ?>
-									</option>
-									<option value="nofollow" <?php selected( $follow_val, 'nofollow' ); ?>>
-			<?php esc_html_e( 'Don\'t follow links', 'presswow-seo' ); ?>
-									</option>
-								</select>
-							</td>
-						</tr>
-					<?php endforeach; ?>
-				</tbody>
-			</table>
-		</div>
-		<?php
+			echo '<tr><td>' . esc_html( (string) $pt->labels->singular_name ) . '</td>';
+			foreach ( $option_sets as $suffix => $opts ) {
+				$key = "pwseo_robots_{$pt->name}_{$suffix}";
+				$val = $settings->string( $key, 'global' );
+				echo '<td><select name="' . esc_attr( $key ) . '">';
+				foreach ( $opts as $opt_val => $opt_label ) {
+					// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- selected() outputs safe attribute.
+					echo '<option value="' . esc_attr( $opt_val ) . '" ' . selected( $val, $opt_val, false ) . '>' . esc_html( $opt_label ) . '</option>';
+				}
+				echo '</select></td>';
+			}
+			echo '</tr>';
+		}
+
+		echo '</tbody></table></div>';
 	}
 
-	/**
-	 * Save settings.
-	 *
-	 * @param array<string, mixed> $post_data POST data.
-	 * @return void
-	 */
+	/** @param array<string, mixed> $post_data POST data. */
 	public function save_settings( array $post_data ): void {
-		// Global defaults.
-		\PressWOW\SEO\Options\Settings_Repository::shared()->update( 'pwseo_robots_global_noindex', ! empty( $post_data['pwseo_robots_global_noindex'] ) );
-		\PressWOW\SEO\Options\Settings_Repository::shared()->update( 'pwseo_robots_global_nofollow', ! empty( $post_data['pwseo_robots_global_nofollow'] ) );
+		$settings = Settings_Repository::shared();
+		$settings->update( 'pwseo_robots_global_noindex', ! empty( $post_data['pwseo_robots_global_noindex'] ) ? '1' : '0' );
+		$settings->update( 'pwseo_robots_global_nofollow', ! empty( $post_data['pwseo_robots_global_nofollow'] ) ? '1' : '0' );
 
-		// Per post type overrides.
-		$valid_index  = array( 'global', 'index', 'noindex' );
-		$valid_follow = array( 'global', 'follow', 'nofollow' );
-		$post_types   = get_post_types( array( 'public' => true ), 'names' );
-
-		foreach ( $post_types as $pt ) {
-			if ( 'attachment' === $pt ) {
-				continue;
-			}
-
-			$index_key  = "pwseo_robots_{$pt}_index";
-			$follow_key = "pwseo_robots_{$pt}_follow";
-
-			$index_val  = is_string( $post_data[ $index_key ] ?? null ) ? sanitize_text_field( $post_data[ $index_key ] ) : 'global';
-			$follow_val = is_string( $post_data[ $follow_key ] ?? null ) ? sanitize_text_field( $post_data[ $follow_key ] ) : 'global';
-
-			if ( in_array( $index_val, $valid_index, true ) ) {
-				\PressWOW\SEO\Options\Settings_Repository::shared()->update( $index_key, $index_val );
-			}
-
-			if ( in_array( $follow_val, $valid_follow, true ) ) {
-				\PressWOW\SEO\Options\Settings_Repository::shared()->update( $follow_key, $follow_val );
+		$allowed = array(
+			'index'  => array( 'global', 'index', 'noindex' ),
+			'follow' => array( 'global', 'follow', 'nofollow' ),
+		);
+		foreach ( array_keys( Settings_UI::public_content_post_types( 'names' ) ) as $pt ) {
+			foreach ( $allowed as $suffix => $valid ) {
+				$key = "pwseo_robots_{$pt}_{$suffix}";
+				$val = is_string( $post_data[ $key ] ?? null ) ? sanitize_text_field( $post_data[ $key ] ) : 'global';
+				if ( in_array( $val, $valid, true ) ) {
+					$settings->update( $key, $val );
+				}
 			}
 		}
-	}
-
-	// -------------------------------------------------------------------------
-	// Helpers
-	// -------------------------------------------------------------------------
-
-	/**
-	 * Get public post type names (excluding attachment).
-	 *
-	 * @return array<int, string>
-	 */
-	private function get_public_post_types(): array {
-		$types = get_post_types( array( 'public' => true ), 'names' );
-		unset( $types['attachment'] );
-
-		return array_values( $types );
 	}
 }

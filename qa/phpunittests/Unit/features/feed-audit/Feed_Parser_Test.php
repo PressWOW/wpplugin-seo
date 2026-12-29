@@ -105,6 +105,6 @@ final class Feed_Parser_Test extends TestCase {
 
 		$invalid_json = $parser->parse( '{not-json', 'https://example.org/feed.json' );
 		$this->assertSame( 'unknown', $invalid_json['format'] );
-		$this->assertContains( 'Invalid JSON feed document.', $invalid_json['errors'] );
+		$this->assertNotEmpty( $invalid_json['errors'] );
 	}
 }

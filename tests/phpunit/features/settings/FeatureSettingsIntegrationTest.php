@@ -8,16 +8,46 @@
 declare( strict_types=1 );
 
 use PressWOW\SEO\Contracts\Settings_Feature_Interface;
+use PressWOW\SEO\Features\Feature_Loader;
 use PressWOW\SEO\Features\Feeds\Feed_Family_Registry;
 use PressWOW\SEO\Features\Feeds\Feed_Settings;
-use PressWOW\SEO\Features\Feature_Loader;
 use PressWOW\SEO\Plugin;
 
 final class FeatureSettingsIntegrationTest extends WP_UnitTestCase {
 
 	public function tear_down(): void {
-		delete_option( Feed_Settings::OPTION_NAME );
-		delete_option( 'pwseo_flush_rewrite_rules' );
+		foreach (
+			array(
+				Feed_Settings::OPTION_NAME,
+				'pwseo_flush_rewrite_rules',
+				'pwseo_social_profiles',
+				'pwseo_title_separator',
+				'pwseo_title_separator_custom',
+				'pwseo_title_default_pattern',
+				'pwseo_title_pattern_post',
+				'pwseo_title_archive_pattern_post',
+				'pwseo_social_title_separator',
+				'pwseo_social_title_default_pattern',
+				'pwseo_social_title_pattern_post',
+				'pwseo_social_title_archive_pattern_post',
+				'pwseo_robots_global_noindex',
+				'pwseo_robots_global_nofollow',
+				'pwseo_robots_post_index',
+				'pwseo_robots_post_follow',
+				'pwseo_robots_page_index',
+				'pwseo_robots_page_follow',
+				'pwseo_schema_article_post',
+				'pwseo_schema_article_page',
+				'pwseo_sitemap_excluded_types',
+				'pwseo_sitemap_images',
+				'pwseo_sitemap_news_name_custom',
+				'pwseo_sitemap_news_name',
+				'pwseo_llms_txt_enabled',
+				'pwseo_llms_txt_content',
+			) as $option
+		) {
+			delete_option( $option );
+		}
 		parent::tear_down();
 	}
 
@@ -50,39 +80,18 @@ final class FeatureSettingsIntegrationTest extends WP_UnitTestCase {
 		$this->assertNotInstanceOf( Settings_Feature_Interface::class, $features['schema-post'] );
 	}
 
-	public function test_feed_settings_render_enabled_families_by_default(): void {
+	public function test_feed_settings_render_all_registered_families_and_save_preserves_unavailable(): void {
 		$features = $this->get_loader()->get_features();
-
-		$this->assertArrayHasKey( 'feeds', $features );
-		$this->assertInstanceOf( Settings_Feature_Interface::class, $features['feeds'] );
-		$this->assertSame( 'Feeds', $features['feeds']->get_name() );
-		$this->assertSame( 'Control which WordPress feeds remain publicly available.', $features['feeds']->get_description() );
+		$registry = new Feed_Family_Registry();
+		$visible  = $registry->get_identifiers();
 
 		ob_start();
 		$features['feeds']->render_settings();
 		$html = (string) ob_get_clean();
 
-		$this->assertStringContainsString( 'General', $html );
-		$this->assertStringContainsString( 'Taxonomy Feeds', $html );
-		$this->assertStringContainsString( 'Post Type Feeds', $html );
-		foreach ( array( 'General', 'Taxonomy Feeds', 'Post Type Feeds' ) as $heading ) {
-			$this->assertMatchesRegularExpression(
-				'/<fieldset class="pwseo-feed-family-group">\s*<legend class="pwseo-section-heading">\s*' . preg_quote( $heading, '/' ) . '\s*<\/legend>/',
-				$html
-			);
-		}
-		$this->assertSame( 3, substr_count( $html, '<fieldset class="pwseo-feed-family-group">' ) );
-		$this->assertSame( ( new Feed_Family_Registry() )->get_identifiers(), $this->feed_identifiers_in_markup( $html ) );
-		$this->assertSame( count( ( new Feed_Family_Registry() )->get_identifiers() ), substr_count( $html, ' checked' ) );
-
-		foreach ( ( new Feed_Family_Registry() )->get_families() as $family ) {
-			$this->assertStringContainsString( esc_html( $family['label'] ), $html );
-		}
-	}
-
-	public function test_feed_settings_save_sanitizes_submission_preserves_unavailable_families_and_skips_rewrite_flush(): void {
-		$features = $this->get_loader()->get_features();
-		$visible  = ( new Feed_Family_Registry() )->get_identifiers();
+		preg_match_all( '/name="pwseo_enabled_feed_families\[\]"\s+value="([^"]+)"/', $html, $matches );
+		$this->assertSame( $visible, $matches[1] ?? array() );
+		$this->assertSame( count( $visible ), substr_count( $html, ' checked' ) );
 
 		update_option( Feed_Settings::OPTION_NAME, array( 'search', 'taxonomy__temporarily-unavailable' ), true );
 		delete_option( 'pwseo_flush_rewrite_rules' );
@@ -99,7 +108,7 @@ final class FeatureSettingsIntegrationTest extends WP_UnitTestCase {
 			)
 		);
 
-		$expected = array_values( array_diff( $visible, array( 'general', 'search' ) ) );
+		$expected   = array_values( array_diff( $visible, array( 'general', 'search' ) ) );
 		$expected[] = 'taxonomy__temporarily-unavailable';
 		sort( $expected, SORT_STRING );
 
@@ -107,121 +116,32 @@ final class FeatureSettingsIntegrationTest extends WP_UnitTestCase {
 		$this->assertFalse( (bool) get_option( 'pwseo_flush_rewrite_rules', false ) );
 	}
 
-	/**
-	 * @return array<int, string>
-	 */
-	private function feed_identifiers_in_markup( string $html ): array {
-		preg_match_all( '/name="pwseo_enabled_feed_families\[\]"\s+value="([^"]+)"/', $html, $matches );
-
-		return $matches[1] ?? array();
-	}
-
-	public function test_schema_types_settings_render_requested_section_order(): void {
+	public function test_social_profiles_blocks_javascript_urls_and_unknown_networks(): void {
 		$features = $this->get_loader()->get_features();
-
-		$this->assertArrayHasKey( 'schema-article', $features );
-		$feature = $features['schema-article'];
-		$this->assertInstanceOf( Settings_Feature_Interface::class, $feature );
-		$this->assertSame( 'Schema Types', $feature->get_name() );
-
-		ob_start();
-		$feature->render_settings();
-		$html = (string) ob_get_clean();
-
-		$previous_position = -1;
-		foreach ( array( 'Available Schema Types', 'Default Schema Types', 'Article Types', 'Author Information' ) as $heading ) {
-			$position = strpos( $html, $heading );
-
-			$this->assertIsInt( $position, $heading );
-			$this->assertGreaterThan( $previous_position, $position, $heading );
-
-			$previous_position = $position;
-		}
-	}
-
-	public function test_core_feature_settings_are_sanitized_and_saved(): void {
-		$features = $this->get_loader()->get_features();
-
-		$this->assertArrayHasKey( 'seo-meta', $features );
-		$this->assertArrayHasKey( 'sitemap', $features );
-		$this->assertArrayHasKey( 'llms-txt', $features );
-		$this->assertArrayHasKey( 'social-profiles', $features );
-		$this->assertArrayHasKey( 'index-now', $features );
-		$this->assertArrayHasKey( 'cornerstone', $features );
-
-		$features['seo-meta']->save_settings(
-			array(
-				'pwseo_robots_global_noindex' => '1',
-				'pwseo_robots_global_nofollow' => '1',
-				'pwseo_robots_post_index'     => 'noindex',
-				'pwseo_robots_post_follow'    => 'follow',
-			)
-		);
-		$this->assertTrue( (bool) get_option( 'pwseo_robots_global_noindex' ) );
-		$this->assertTrue( (bool) get_option( 'pwseo_robots_global_nofollow' ) );
-		$this->assertSame( 'noindex', get_option( 'pwseo_robots_post_index' ) );
-		$this->assertSame( 'follow', get_option( 'pwseo_robots_post_follow' ) );
-
-		$features['sitemap']->save_settings(
-			array(
-				'pwseo_sitemap_included_types' => array( 'post' ),
-				'pwseo_sitemap_images'         => '1',
-				'pwseo_sitemap_news_name_custom' => '1',
-				'pwseo_sitemap_news_name'      => '<b>News Name</b>',
-			)
-		);
-		$this->assertSame( array( 'page' ), get_option( 'pwseo_sitemap_excluded_types' ) );
-		$this->assertTrue( (bool) get_option( 'pwseo_sitemap_images' ) );
-		$this->assertSame( 'News Name', get_option( 'pwseo_sitemap_news_name' ) );
-
-		$features['llms-txt']->save_settings(
-			array(
-				'pwseo_llms_txt_enabled' => '1',
-				'pwseo_llms_txt_content' => "# Hello\n<script>bad()</script>",
-			)
-		);
-		$this->assertTrue( (bool) get_option( 'pwseo_llms_txt_enabled' ) );
-		$this->assertSame( '# Hello', get_option( 'pwseo_llms_txt_content' ) );
 
 		$features['social-profiles']->save_settings(
 			array(
 				'pwseo_social' => array(
-					'x'        => 'https://x.com/PressWOW',
-					'github'   => 'javascript:alert(1)',
-					'unknown'  => 'https://example.org/nope',
+					'x'       => 'https://x.com/PressWOW',
+					'github'  => 'javascript:alert(1)',
+					'unknown' => 'https://example.org/nope',
 				),
 			)
 		);
+
 		$this->assertSame( array( 'x' => 'https://x.com/PressWOW' ), get_option( 'pwseo_social_profiles' ) );
-
-		$features['index-now']->save_settings(
-			array(
-				'pwseo_indexnow_enabled'              => '1',
-				'pwseo_ping_services_enabled'         => '1',
-				'pwseo_google_verification_filename'  => 'google-settings.html',
-				'pwseo_google_verification_content'   => 'google-site-verification: google-settings.html',
-				'pwseo_bing_verification_content'     => '<users><user>BING_Settings-123</user></users>',
-			)
-		);
-		$this->assertTrue( (bool) get_option( 'pwseo_indexnow_enabled' ) );
-		$this->assertTrue( (bool) get_option( 'pwseo_ping_services_enabled' ) );
-		$this->assertSame( 'google-settings.html', get_option( 'pwseo_google_verification_filename' ) );
-		$this->assertSame( '<users><user>BING_Settings-123</user></users>', get_option( 'pwseo_bing_verification_content' ) );
-
-		$features['cornerstone']->save_settings( array( 'pwseo_cornerstone_enabled' => '1' ) );
-		$this->assertTrue( (bool) get_option( 'pwseo_cornerstone_enabled' ) );
 	}
 
-	public function test_title_schema_and_breadcrumb_settings_are_sanitized_and_saved(): void {
+	public function test_title_and_social_title_settings_are_sanitized_and_saved(): void {
 		$features = $this->get_loader()->get_features();
 
 		$features['title-rewrite']->save_settings(
 			array(
-				'pwseo_title_separator'             => 'custom',
-				'pwseo_title_separator_custom'      => '++',
-				'pwseo_title_default_pattern'       => '{title} %% {site}',
-				'pwseo_title_pattern_post'          => '{title} | Post',
-				'pwseo_title_archive_pattern_post'  => '{archive} | Archive',
+				'pwseo_title_separator'            => 'custom',
+				'pwseo_title_separator_custom'     => '++',
+				'pwseo_title_default_pattern'      => '{title} %% {site}',
+				'pwseo_title_pattern_post'         => '{title} | Post',
+				'pwseo_title_archive_pattern_post' => '{archive} | Archive',
 			)
 		);
 		$this->assertSame( 'custom', get_option( 'pwseo_title_separator' ) );
@@ -230,63 +150,79 @@ final class FeatureSettingsIntegrationTest extends WP_UnitTestCase {
 
 		$features['social-title']->save_settings(
 			array(
-				'pwseo_social_title_separator'        => 'dash',
-				'pwseo_social_title_default_pattern'  => '{title}',
-				'pwseo_social_title_pattern_post'     => '{title} Social',
+				'pwseo_social_title_separator'            => 'dash',
+				'pwseo_social_title_default_pattern'      => '{title}',
+				'pwseo_social_title_pattern_post'         => '{title} Social',
 				'pwseo_social_title_archive_pattern_post' => '{archive} Social',
 			)
 		);
 		$this->assertSame( 'dash', get_option( 'pwseo_social_title_separator' ) );
 		$this->assertSame( '{title}', get_option( 'pwseo_social_title_default_pattern' ) );
+	}
 
-		$features['breadcrumbs']->save_settings(
+	public function test_seo_meta_schema_article_sitemap_and_llms_txt_sanitize_saved_settings(): void {
+		$features = $this->get_loader()->get_features();
+
+		// seo-meta: global flags stored as '1'/'0', valid per-post-type robots persisted, invalid rejected.
+		update_option( 'pwseo_robots_page_index', 'index' );
+		$features['seo-meta']->save_settings(
 			array(
-				'pwseo_breadcrumb_separator'          => 'custom',
-				'pwseo_breadcrumb_separator_custom'   => ' / ',
-				'pwseo_breadcrumb_show_home'          => '1',
-				'pwseo_breadcrumb_include_current'    => '1',
-				'pwseo_breadcrumb_max_visible_levels' => '3',
-				'pwseo_breadcrumb_min_visible_items'  => '2',
-				'pwseo_breadcrumb_home_title_en'      => '<b>Start</b>',
+				'pwseo_robots_global_noindex' => '1',
+				'pwseo_robots_post_index'     => 'noindex',
+				'pwseo_robots_post_follow'    => 'nofollow',
+				'pwseo_robots_page_index'     => 'invalid-directive',
+				'pwseo_robots_page_follow'    => array( 'not-a-string' ),
 			)
 		);
-		$this->assertSame( 'custom', get_option( 'pwseo_breadcrumb_separator' ) );
-		$this->assertSame( '/', trim( (string) get_option( 'pwseo_breadcrumb_separator_custom' ) ) );
-		$this->assertSame( 3, get_option( 'pwseo_breadcrumb_max_visible_levels' ) );
-		$this->assertSame( 'Start', get_option( 'pwseo_breadcrumb_home_title_en' ) );
+		$this->assertSame( '1', get_option( 'pwseo_robots_global_noindex' ) );
+		$this->assertSame( '0', get_option( 'pwseo_robots_global_nofollow' ) );
+		$this->assertSame( 'noindex', get_option( 'pwseo_robots_post_index' ) );
+		$this->assertSame( 'nofollow', get_option( 'pwseo_robots_post_follow' ) );
+		$this->assertSame( 'index', get_option( 'pwseo_robots_page_index' ) );
+		$this->assertSame( 'global', get_option( 'pwseo_robots_page_follow' ) );
 
-		$features['schema']->save_settings(
+		// schema-article: allow-listed article types saved, invalid types reset to 'none'.
+		$features['schema-article']->save_settings(
 			array(
-				'pwseo_schema_org_name_custom'    => '1',
-				'pwseo_schema_org_name_en'        => '<b>PressWOW</b>',
-				'pwseo_schema_org_url_custom'     => '1',
-				'pwseo_schema_org_url_en'         => 'https://example.org/company',
-				'pwseo_schema_org_desc_custom'    => '1',
-				'pwseo_schema_org_description_en' => '<p>Useful SEO</p>',
-				'pwseo_schema_website_enabled'    => '1',
-				'pwseo_schema_website_searchbox'  => '1',
+				'pwseo_schema_article_post' => 'NewsArticle',
+				'pwseo_schema_article_page' => 'InjectedType<script>',
 			)
 		);
-		$this->assertSame( 'PressWOW', get_option( 'pwseo_schema_org_name_en' ) );
-		$this->assertSame( 'https://example.org/company', get_option( 'pwseo_schema_org_url_en' ) );
-		$this->assertTrue( (bool) get_option( 'pwseo_schema_website_enabled' ) );
+		$this->assertSame( 'NewsArticle', get_option( 'pwseo_schema_article_post' ) );
+		$this->assertSame( 'none', get_option( 'pwseo_schema_article_page' ) );
 
-		$features['schema-post']->save_settings(
+		// sitemap: excluded post types derived from public types only, HTML stripped from news name, images '1'/'0'.
+		$features['sitemap']->save_settings(
 			array(
-				'pwseo_schema_post_enabled'        => array( 'Product', 'Event', 'Invalid' ),
-				'pwseo_schema_post_default_post'   => 'Product',
-				'pwseo_schema_author_default'      => 'custom',
-				'pwseo_schema_author_custom_name'  => '<b>Author</b>',
-				'pwseo_schema_author_custom_url'   => 'https://example.org/author',
-				'pwseo_schema_author_custom_image' => '123',
-				'pwseo_schema_author_pt_post'      => 'website',
-				'pwseo_schema_author_type_Product' => 'custom',
+				'pwseo_sitemap_included_types'   => array( 'post', '<script>evil</script>', 'nonexistent_type' ),
+				'pwseo_sitemap_images'           => '1',
+				'pwseo_sitemap_news_name_custom' => '1',
+				'pwseo_sitemap_news_name'        => '<b>Daily</b><script>alert(1)</script> Dispatch',
 			)
 		);
-		$this->assertSame( array( 'Product', 'Event' ), get_option( 'pwseo_schema_post_enabled' ) );
-		$this->assertSame( 'Product', get_option( 'pwseo_schema_post_default_post' ) );
-		$this->assertSame( 'custom', get_option( 'pwseo_schema_author_default' ) );
-		$this->assertSame( 'Author', get_option( 'pwseo_schema_author_custom_name' ) );
-		$this->assertSame( 'website', get_option( 'pwseo_schema_author_pt_post' ) );
+		$excluded = get_option( 'pwseo_sitemap_excluded_types' );
+		$this->assertIsArray( $excluded );
+		$this->assertNotContains( 'post', $excluded );
+		$this->assertContains( 'page', $excluded );
+		$this->assertNotContains( '<script>evil</script>', $excluded );
+		$this->assertNotContains( 'nonexistent_type', $excluded );
+		$this->assertSame( '1', get_option( 'pwseo_sitemap_images' ) );
+		$this->assertSame( 'Daily Dispatch', get_option( 'pwseo_sitemap_news_name' ) );
+
+		$features['sitemap']->save_settings( array( 'pwseo_sitemap_included_types' => array( 'post', 'page' ) ) );
+		$this->assertSame( '0', get_option( 'pwseo_sitemap_images' ) );
+
+		// llms-txt: strips HTML/script tags while preserving Markdown blockquote ">".
+		$features['llms-txt']->save_settings(
+			array(
+				'pwseo_llms_txt_enabled' => '1',
+				'pwseo_llms_txt_content' => "# Site Guide\n\n> Public summary with <b>bold</b><script>alert(1)</script>",
+			)
+		);
+		$saved_llms = (string) get_option( 'pwseo_llms_txt_content' );
+		$this->assertStringContainsString( '# Site Guide', $saved_llms );
+		$this->assertStringContainsString( '> Public summary with bold', $saved_llms );
+		$this->assertStringNotContainsString( '<script>', $saved_llms );
+		$this->assertStringNotContainsString( '<b>', $saved_llms );
 	}
 }

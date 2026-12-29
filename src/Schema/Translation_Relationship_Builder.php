@@ -16,86 +16,101 @@ use PressWOW\SEO\Contracts\Language_Provider_Interface;
  */
 final class Translation_Relationship_Builder {
 
+	/** @var array<string, array{kind: string, url?: string, urls?: array<int, string>}> */
+	private array $resolved_cache = array();
+
 	public function __construct(
 		private Language_Provider_Interface $language_provider,
 	) {}
 
-	/**
-	 * Build translation relationships for one schema work.
-	 *
-	 * @param int    $post_id      Current post identifier.
-	 * @param string $post_type    Current post type.
-	 * @param string $node_fragment Stable Schema_Ids fragment for the work type.
-	 * @return array<string, array{'@id': string}|array<int, array{'@id': string}>>
-	 */
+	/** @return array<string, array{'@id': string}|array<int, array{'@id': string}>> */
 	public function build_for_post( int $post_id, string $post_type, string $node_fragment ): array {
-		if ( $post_id <= 0
-			|| '' === $post_type
-			|| '' === $node_fragment
-			|| 'linked' !== $this->language_provider->get_post_type_mode( $post_type )
-		) {
+		if ( $post_id <= 0 || '' === $post_type || '' === $node_fragment ) {
 			return array();
+		}
+
+		$resolved = $this->resolve_post_urls( $post_id, $post_type );
+
+		if ( 'translation' === $resolved['kind'] && isset( $resolved['url'] ) ) {
+			return array(
+				'translationOfWork' => Schema_Ids::ref( Schema_Ids::node( $resolved['url'], $node_fragment ) ),
+			);
+		}
+
+		if ( 'source' === $resolved['kind'] && ! empty( $resolved['urls'] ) ) {
+			return array(
+				'workTranslation' => array_map(
+					static fn( string $url ): array => Schema_Ids::ref( Schema_Ids::node( $url, $node_fragment ) ),
+					$resolved['urls']
+				),
+			);
+		}
+
+		return array();
+	}
+
+	/** @return array{kind: string, url?: string, urls?: array<int, string>} */
+	private function resolve_post_urls( int $post_id, string $post_type ): array {
+		$cache_key = $post_id . ':' . $post_type;
+		if ( isset( $this->resolved_cache[ $cache_key ] ) ) {
+			return $this->resolved_cache[ $cache_key ];
+		}
+
+		$result = $this->compute_post_urls( $post_id, $post_type );
+
+		$this->resolved_cache[ $cache_key ] = $result;
+
+		return $result;
+	}
+
+	/** @return array{kind: string, url?: string, urls?: array<int, string>} */
+	private function compute_post_urls( int $post_id, string $post_type ): array {
+		$none = array( 'kind' => 'none' );
+
+		if ( 'linked' !== $this->language_provider->get_post_type_mode( $post_type ) ) {
+			return $none;
 		}
 
 		$default_language = $this->language_provider->get_default_language();
 		$current_language = $this->language_provider->get_post_language( $post_id );
 		$translations     = $this->language_provider->get_post_translations( $post_id );
 
-		if ( ! $this->has_valid_membership(
-			$translations,
-			$default_language,
-			$current_language,
-			$post_id
-		) ) {
-			return array();
+		if ( ! $this->has_valid_membership( $translations, $default_language, $current_language, $post_id ) ) {
+			return $none;
 		}
 
 		$source_id = $translations[ $default_language ];
 		if ( $post_id !== $source_id ) {
 			$source_url = $this->language_provider->get_exact_post_url( $source_id );
-			if ( '' === $source_url ) {
-				return array();
-			}
 
-			return array(
-				'translationOfWork' => Schema_Ids::ref(
-					Schema_Ids::node( $source_url, $node_fragment )
-				),
-			);
+			return '' !== $source_url
+			? array(
+				'kind' => 'translation',
+				'url'  => $source_url,
+			)
+			: $none;
 		}
 
-		$translation_refs = array();
+		$urls = array();
 		foreach ( $translations as $translated_id ) {
 			if ( $translated_id === $source_id ) {
 				continue;
 			}
-
-			$translation_url = $this->language_provider->get_exact_post_url( $translated_id );
-			if ( '' === $translation_url ) {
-				continue;
+			$url = $this->language_provider->get_exact_post_url( $translated_id );
+			if ( '' !== $url ) {
+				$urls[] = $url;
 			}
-
-			$translation_refs[] = Schema_Ids::ref(
-				Schema_Ids::node( $translation_url, $node_fragment )
-			);
 		}
 
-		if ( array() === $translation_refs ) {
-			return array();
-		}
-
-		return array( 'workTranslation' => $translation_refs );
+		return array() !== $urls
+		? array(
+			'kind' => 'source',
+			'urls' => $urls,
+		)
+		: $none;
 	}
 
-	/**
-	 * Check that the provider map can support a source relationship.
-	 *
-	 * @param array<array-key, mixed> $translations     Provider map to validate at runtime.
-	 * @param string                  $default_language Default language code.
-	 * @param string                  $current_language Current post language code.
-	 * @param int                     $post_id          Current post identifier.
-	 * @return bool
-	 */
+	/** @param array<array-key, mixed> $translations */
 	private function has_valid_membership(
 		array $translations,
 		string $default_language,
@@ -104,8 +119,7 @@ final class Translation_Relationship_Builder {
 	): bool {
 		if ( '' === $default_language
 			|| '' === $current_language
-			|| ! isset( $translations[ $default_language ] )
-			|| ! isset( $translations[ $current_language ] )
+			|| ! isset( $translations[ $default_language ], $translations[ $current_language ] )
 			|| $translations[ $current_language ] !== $post_id
 		) {
 			return false;

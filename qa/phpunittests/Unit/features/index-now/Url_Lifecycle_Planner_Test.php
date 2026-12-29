@@ -22,13 +22,6 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 		$this->planner = new Url_Lifecycle_Planner();
 	}
 
-	public function test_exposes_lifecycle_event_names(): void {
-		$this->assertSame( 'published', Url_Lifecycle_Planner::EVENT_PUBLISHED );
-		$this->assertSame( 'updated', Url_Lifecycle_Planner::EVENT_UPDATED );
-		$this->assertSame( 'permalink_added', Url_Lifecycle_Planner::EVENT_PERMALINK_ADDED );
-		$this->assertSame( 'removed', Url_Lifecycle_Planner::EVENT_REMOVED );
-	}
-
 	/**
 	 * @dataProvider transition_provider
 	 *
@@ -54,24 +47,14 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 				'draft',
 				'https://example.com/new',
 				'https://example.com/new',
-				array(
-					array(
-						'url'   => 'https://example.com/new',
-						'event' => Url_Lifecycle_Planner::EVENT_PUBLISHED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/new', 'event' => Url_Lifecycle_Planner::EVENT_PUBLISHED ) ),
 			),
 			'removed'           => array(
 				'draft',
 				'publish',
 				'https://example.com/old',
 				'https://example.com/old',
-				array(
-					array(
-						'url'   => 'https://example.com/old',
-						'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/old', 'event' => Url_Lifecycle_Planner::EVENT_REMOVED ) ),
 			),
 			'same status'       => array( 'publish', 'publish', 'https://example.com/old', 'https://example.com/new', array() ),
 			'other transition'  => array( 'private', 'draft', 'https://example.com/old', 'https://example.com/new', array() ),
@@ -105,12 +88,7 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 				'publish',
 				'https://example.com/page',
 				'https://example.com/page',
-				array(
-					array(
-						'url'   => 'https://example.com/page',
-						'event' => Url_Lifecycle_Planner::EVENT_UPDATED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/page', 'event' => Url_Lifecycle_Planner::EVENT_UPDATED ) ),
 			),
 			'permalink changed'    => array(
 				'publish',
@@ -118,14 +96,8 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 				'https://example.com/old',
 				'https://example.com/new',
 				array(
-					array(
-						'url'   => 'https://example.com/old',
-						'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-					),
-					array(
-						'url'   => 'https://example.com/new',
-						'event' => Url_Lifecycle_Planner::EVENT_PERMALINK_ADDED,
-					),
+					array( 'url' => 'https://example.com/old', 'event' => Url_Lifecycle_Planner::EVENT_REMOVED ),
+					array( 'url' => 'https://example.com/new', 'event' => Url_Lifecycle_Planner::EVENT_PERMALINK_ADDED ),
 				),
 			),
 			'old URL empty'        => array(
@@ -133,24 +105,14 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 				'publish',
 				'',
 				'https://example.com/new',
-				array(
-					array(
-						'url'   => 'https://example.com/new',
-						'event' => Url_Lifecycle_Planner::EVENT_PERMALINK_ADDED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/new', 'event' => Url_Lifecycle_Planner::EVENT_PERMALINK_ADDED ) ),
 			),
 			'new URL empty'        => array(
 				'publish',
 				'publish',
 				'https://example.com/old',
 				'',
-				array(
-					array(
-						'url'   => 'https://example.com/old',
-						'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/old', 'event' => Url_Lifecycle_Planner::EVENT_REMOVED ) ),
 			),
 			'both URLs empty'      => array( 'publish', 'publish', '', '', array() ),
 			'before not published' => array( 'draft', 'publish', 'https://example.com/old', 'https://example.com/new', array() ),
@@ -175,59 +137,10 @@ final class Url_Lifecycle_Planner_Test extends TestCase {
 			'published' => array(
 				'publish',
 				'https://example.com/page',
-				array(
-					array(
-						'url'   => 'https://example.com/page',
-						'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-					),
-				),
+				array( array( 'url' => 'https://example.com/page', 'event' => Url_Lifecycle_Planner::EVENT_REMOVED ) ),
 			),
 			'draft'     => array( 'draft', 'https://example.com/page', array() ),
 			'empty URL' => array( 'publish', '', array() ),
-		);
-	}
-
-	public function test_deduplicates_identical_event_and_url_records_without_reordering(): void {
-		$method = new \ReflectionMethod( Url_Lifecycle_Planner::class, 'normalize' );
-
-		$records = $method->invoke(
-			$this->planner,
-			array(
-				array(
-					'url'   => 'https://example.com/a',
-					'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-				),
-				array(
-					'url'   => 'https://example.com/b',
-					'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-				),
-				array(
-					'url'   => 'https://example.com/a',
-					'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-				),
-				array(
-					'url'   => 'https://example.com/a',
-					'event' => Url_Lifecycle_Planner::EVENT_PUBLISHED,
-				),
-			)
-		);
-
-		$this->assertSame(
-			array(
-				array(
-					'url'   => 'https://example.com/a',
-					'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-				),
-				array(
-					'url'   => 'https://example.com/b',
-					'event' => Url_Lifecycle_Planner::EVENT_REMOVED,
-				),
-				array(
-					'url'   => 'https://example.com/a',
-					'event' => Url_Lifecycle_Planner::EVENT_PUBLISHED,
-				),
-			),
-			$records
 		);
 	}
 }

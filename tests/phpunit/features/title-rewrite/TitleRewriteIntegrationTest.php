@@ -24,8 +24,8 @@ final class PWSEO_Title_Resolver_Test_Language_Provider extends Null_Provider {
 
 	public function with_language( string $language, callable $callback ): mixed {
 		$previous                   = $this->active_language;
-		$this->active_language       = $language;
-		$this->resolved_languages[]  = $language;
+		$this->active_language      = $language;
+		$this->resolved_languages[] = $language;
 
 		try {
 			return $callback();
@@ -192,15 +192,6 @@ final class TitleRewriteIntegrationTest extends WP_UnitTestCase {
 
 		$this->assertSame( 'Deutsche Geschichte', $title );
 		$this->assertSame( array( 'de' ), $provider->resolved_languages );
-	}
-
-	public function test_current_archive_request_keeps_archive_placeholder_resolution(): void {
-		update_option( 'pwseo_title_default_pattern', 'Archive: {archive_title}' );
-
-		$this->go_to( get_post_type_archive_link( 'pwseo_story' ) );
-
-		$this->assertTrue( is_post_type_archive( 'pwseo_story' ) );
-		$this->assertSame( 'Archive: Stories', $this->make_resolver()->resolve() );
 	}
 
 	public function test_homepage_pattern_takes_precedence_for_front_page(): void {

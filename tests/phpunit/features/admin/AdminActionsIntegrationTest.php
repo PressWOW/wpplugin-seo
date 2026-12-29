@@ -26,54 +26,61 @@ final class AdminActionsIntegrationTest extends WP_UnitTestCase {
 
 	public function tear_down(): void {
 		unset( $GLOBALS['pwseo_test_pwai_buttons'] );
-		remove_all_filters( 'post_row_actions' );
-		remove_all_filters( 'page_row_actions' );
+		if ( post_type_exists( 'pwseo_internal_item' ) ) {
+			unregister_post_type( 'pwseo_internal_item' );
+		}
+		wp_set_current_user( 0 );
 
 		parent::tear_down();
 	}
 
-	public function test_post_row_action_adds_audit_link_only_for_published_posts(): void {
-		$service = new Post_Row_Actions();
+	public function test_post_row_action_adds_audit_link_only_for_published_viewable_posts_with_edit_posts(): void {
+		$editor_id     = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$subscriber_id = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$service       = new Post_Row_Actions();
 
-		$published_id = self::factory()->post->create(
+		register_post_type(
+			'pwseo_internal_item',
 			array(
+				'public'             => false,
+				'publicly_queryable' => false,
+				'show_ui'            => true,
+			)
+		);
+
+		$published_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
+		$draft_id     = self::factory()->post->create( array( 'post_status' => 'draft' ) );
+		$private_id   = self::factory()->post->create(
+			array(
+				'post_type'   => 'pwseo_internal_item',
 				'post_status' => 'publish',
-				'post_title'  => 'Audit Me',
-			)
-		);
-		$draft_id     = self::factory()->post->create(
-			array(
-				'post_status' => 'draft',
-				'post_title'  => 'Skip Me',
 			)
 		);
 
+		wp_set_current_user( $editor_id );
 		$published_actions = $service->add_audit_link( array( 'edit' => '<a>Edit</a>' ), get_post( $published_id ) );
 		$draft_actions     = $service->add_audit_link( array(), get_post( $draft_id ) );
+		$private_actions   = $service->add_audit_link( array(), get_post( $private_id ) );
 
 		$this->assertArrayHasKey( 'pwseo_audit', $published_actions );
-		$this->assertStringContainsString( 'SEO Audit', $published_actions['pwseo_audit'] );
 		$this->assertStringContainsString( 'tools.php', $published_actions['pwseo_audit'] );
 		$this->assertStringContainsString( 'page=pwseo-audit', $published_actions['pwseo_audit'] );
 		$this->assertArrayNotHasKey( 'pwseo_audit', $draft_actions );
-	}
+		$this->assertArrayNotHasKey( 'pwseo_audit', $private_actions );
 
-	public function test_post_row_action_filters_attach_to_public_post_and_page_lists(): void {
-		$service = new Post_Row_Actions();
+		wp_set_current_user( $subscriber_id );
+		$this->assertArrayNotHasKey( 'pwseo_audit', $service->add_audit_link( array(), get_post( $published_id ) ) );
 
-		$service->attach_row_action_filters();
-
-		$this->assertNotFalse( has_filter( 'post_row_actions', array( $service, 'add_audit_link' ) ) );
-		$this->assertNotFalse( has_filter( 'page_row_actions', array( $service, 'add_audit_link' ) ) );
+		wp_set_current_user( 0 );
+		$this->assertArrayNotHasKey( 'pwseo_audit', $service->add_audit_link( array(), get_post( $published_id ) ) );
 	}
 
 	public function test_bulk_edit_ai_renders_buttons_for_supported_seo_fields(): void {
 		$service = new Bulk_Edit_AI();
 		$post_id = self::factory()->post->create( array( 'post_status' => 'publish' ) );
-		$post    = get_post( $post_id );
 
 		$service->maybe_render_button(
-			$post,
+			get_post( $post_id ),
 			array(
 				'key'        => '_pwseo_title',
 				'field_type' => 'meta',

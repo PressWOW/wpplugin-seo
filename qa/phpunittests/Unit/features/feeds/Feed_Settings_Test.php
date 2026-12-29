@@ -23,102 +23,84 @@ final class Feed_Settings_Test extends TestCase {
 		self::assertFalse( $settings->is_disabled( 'general' ) );
 	}
 
-	public function test_treats_absent_or_malformed_option_as_no_disabled_families(): void {
-		$repository = new Settings_Repository(
-			static fn ( string $name, mixed $default_value ): mixed => $default_value,
-			static fn ( array $names ): array => array(),
-			static fn ( string $name, mixed $value, bool $autoload ): bool => true,
-			static fn ( string $name ): bool => true
-		);
-
-		self::assertSame( array(), ( new Feed_Settings( $repository ) )->get_disabled() );
-		self::assertSame( array(), $this->settings_with( 'search' )->get_disabled() );
-		self::assertSame( array(), $this->settings_with( null )->get_disabled() );
+	/**
+	 * @dataProvider invalid_stored_values_provider
+	 */
+	public function test_treats_absent_or_malformed_option_as_no_disabled_families( mixed $stored ): void {
+		self::assertSame( array(), $this->settings_with( $stored )->get_disabled() );
 	}
 
-	public function test_saves_unchecked_visible_families_and_preserves_unavailable_dynamic_identifiers(): void {
-		$written  = null;
+	/** @return array<string, array{mixed}> */
+	public function invalid_stored_values_provider(): array {
+		return array(
+			'missing'    => array( '__missing__' ),
+			'scalar'     => array( 'search' ),
+			'null value' => array( null ),
+		);
+	}
+
+	/**
+	 * @dataProvider save_enabled_provider
+	 *
+	 * @param array<int, mixed>  $initial   Initially stored disabled IDs.
+	 * @param array<int, mixed>  $visible   Visible family IDs.
+	 * @param mixed              $submitted Submitted enabled IDs.
+	 * @param array<int, string> $expected  Persisted disabled IDs.
+	 */
+	public function test_save_enabled_computes_sorted_disabled_set_and_preserves_hidden_ids(
+		array $initial,
+		array $visible,
+		mixed $submitted,
+		array $expected
+	): void {
+		$store    = (object) array( 'value' => $initial, 'written' => null );
 		$settings = $this->settings_with(
-			array( 'search', 'taxonomy__retired-topic', 'malformed value' ),
-			static function ( string $name, mixed $value, bool $autoload ) use ( &$written ): bool {
-				$written = compact( 'name', 'value', 'autoload' );
+			$store,
+			static function ( string $name, mixed $value, bool $autoload ) use ( $store ): bool {
+				$store->written = compact( 'name', 'value', 'autoload' );
+				$store->value   = $value;
 				return true;
 			}
 		);
 
-		$settings->save_enabled(
-			array( 'general', 'search', 'taxonomy__active-topic', 'bad identifier' ),
-			array( 'general', 'taxonomy__active-topic', 'unavailable' )
-		);
+		$settings->save_enabled( $visible, $submitted );
 
-		self::assertSame( 'pwseo_disabled_feed_families', $written['name'] );
-		self::assertSame( array( 'search', 'taxonomy__retired-topic' ), $written['value'] );
-		self::assertTrue( $written['autoload'] );
-		self::assertSame( array( 'search', 'taxonomy__retired-topic' ), $settings->get_disabled() );
+		self::assertSame( Feed_Settings::OPTION_NAME, $store->written['name'] );
+		self::assertTrue( $store->written['autoload'] );
+		self::assertSame( $expected, $store->written['value'] );
+		self::assertSame( $expected, $settings->get_disabled() );
 	}
 
-	public function test_uses_only_submitted_visible_identifiers_and_sorts_unique_output(): void {
-		$written  = null;
+	/** @return array<string, array{array<int, mixed>, array<int, mixed>, mixed, array<int, string>}> */
+	public function save_enabled_provider(): array {
+		return array(
+			'preserves unavailable dynamic IDs' => array(
+				array( 'search', 'taxonomy__retired-topic', 'malformed value' ),
+				array( 'general', 'search', 'taxonomy__active-topic', 'bad identifier' ),
+				array( 'general', 'taxonomy__active-topic', 'unavailable' ),
+				array( 'search', 'taxonomy__retired-topic' ),
+			),
+			'ignores non-visible & sorts unique' => array(
+				array(),
+				array( 'search', 'date', 'post_type__press-release', 'search' ),
+				array( 'date', 'date', 'post_type__not-visible', 'invalid' ),
+				array( 'post_type__press-release', 'search' ),
+			),
+			'non-array disables all visible' => array(
+				array(),
+				array( 'general', 'post_type__press-release' ),
+				'general',
+				array( 'general', 'post_type__press-release' ),
+			),
+		);
+	}
+
+	public function test_failed_save_leaves_stored_disabled_set_unchanged(): void {
+		$store    = (object) array( 'value' => array() );
 		$settings = $this->settings_with(
-			array(),
-			static function ( string $name, mixed $value, bool $autoload ) use ( &$written ): bool {
-				$written = $value;
-				return true;
-			}
+			$store,
+			static fn ( string $name, mixed $value, bool $autoload ): bool => false
 		);
-
-		$settings->save_enabled(
-			array( 'search', 'date', 'post_type__press-release', 'search' ),
-			array( 'date', 'date', 'post_type__not-visible', 'invalid' )
-		);
-
-		self::assertSame( array( 'post_type__press-release', 'search' ), $written );
-		self::assertSame( $written, $settings->get_disabled() );
-	}
-
-	public function test_non_array_submission_means_no_visible_family_was_enabled(): void {
-		$written  = null;
-		$settings = $this->settings_with(
-			array(),
-			static function ( string $name, mixed $value, bool $autoload ) use ( &$written ): bool {
-				$written = $value;
-				return true;
-			}
-		);
-
-		$settings->save_enabled( array( 'general', 'post_type__press-release' ), 'general' );
-
-		self::assertSame( array( 'general', 'post_type__press-release' ), $written );
-		self::assertSame( $written, $settings->get_disabled() );
-	}
-
-	public function test_successful_save_refreshes_the_repository_memo_immediately(): void {
-		$stored     = array();
-		$repository = new Settings_Repository(
-			static fn ( string $name, mixed $default_value ): mixed => $stored[ $name ] ?? $default_value,
-			static fn ( array $names ): array => array(),
-			static function ( string $name, mixed $value, bool $autoload ) use ( &$stored ): bool {
-				$stored[ $name ] = $value;
-				return true;
-			},
-			static fn ( string $name ): bool => true
-		);
-		$settings   = new Feed_Settings( $repository );
-
-		self::assertSame( array(), $settings->get_disabled() );
-		$settings->save_enabled( array( 'general', 'search' ), array( 'general' ) );
-		self::assertSame( array( 'search' ), $stored[ Feed_Settings::OPTION_NAME ] );
-		self::assertSame( array( 'search' ), $settings->get_disabled() );
-	}
-
-	public function test_failed_save_does_not_imply_a_persisted_disabled_set(): void {
-		$repository = new Settings_Repository(
-			static fn ( string $name, mixed $default_value ): mixed => $default_value,
-			static fn ( array $names ): array => array(),
-			static fn ( string $name, mixed $value, bool $autoload ): bool => false,
-			static fn ( string $name ): bool => true
-		);
-		$settings   = new Feed_Settings( $repository );
 
 		$settings->save_enabled( array( 'general', 'search' ), array( 'general' ) );
 
@@ -126,11 +108,16 @@ final class Feed_Settings_Test extends TestCase {
 	}
 
 	private function settings_with( mixed $stored, ?callable $writer = null ): Feed_Settings {
+		$box        = is_object( $stored ) ? $stored : (object) array( 'value' => $stored );
 		$repository = new Settings_Repository(
-			static fn ( string $name, mixed $default ): mixed => 'pwseo_disabled_feed_families' === $name ? $stored : $default,
-			static fn ( array $names ): array => array(),
-			$writer ?? static fn ( string $name, mixed $value, bool $autoload ): bool => true,
-			static fn ( string $name ): bool => true
+			static function ( string $name, mixed $default ) use ( $box ): mixed {
+				if ( Feed_Settings::OPTION_NAME !== $name || '__missing__' === $box->value ) {
+					return $default;
+				}
+				return $box->value;
+			},
+			null,
+			$writer ?? static fn ( string $name, mixed $value, bool $autoload ): bool => true
 		);
 
 		return new Feed_Settings( $repository );

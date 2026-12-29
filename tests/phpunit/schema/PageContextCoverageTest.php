@@ -1,51 +1,32 @@
 <?php
 /**
- * End-to-end JSON-LD @graph coverage across every page/context type.
- *
- * Renders the REAL combined wp_head output of the fully-booted plugin for each
- * WordPress query context (front page variants, singular, hierarchy, CPT,
- * taxonomy, date, author, search, 404, pagination) and proves, from first
- * principles, that the unified @graph is structurally sound and carries the
- * exact page node the context demands.
- *
- * Extends the shared Schema_Graph_TestCase harness (auto-loaded by the test
- * bootstrap). Every test renders via graph_for() then runs assertGraphInvariants()
- * before any targeted node-shape assertion.
+ * End-to-end JSON-LD @graph coverage across WordPress page and query contexts.
  *
  * @package PressWOW\SEO\Tests
  */
 
 declare( strict_types=1 );
 
+use PressWOW\SEO\Contracts\Language_Provider_Interface;
+use PressWOW\SEO\Features\SchemaArticle\Feature as Schema_Article_Feature;
+use PressWOW\SEO\Language\Null_Provider;
+use PressWOW\SEO\Schema\Providers\WebPage_Provider;
+use PressWOW\SEO\Schema\Schema_Context;
 use PressWOW\SEO\Schema\Schema_Ids;
 use PressWOW\SEO\Schema\Site_Entity;
 
-/**
- * Per-context @graph coverage suite.
- */
 final class PageContextCoverageTest extends Schema_Graph_TestCase {
 
-	/**
-	 * Slug of the public custom post type registered for the CPT scenario.
-	 *
-	 * @var string
-	 */
 	private const CPT_SLUG = 'pwseo_doc';
-
-	/**
-	 * Slug of the public custom taxonomy registered for the taxonomy scenario.
-	 *
-	 * @var string
-	 */
 	private const TAX_SLUG = 'pwseo_topic';
 
-	/**
-	 * Restore front-page reading settings the scenarios mutate so suites stay
-	 * order-independent.
-	 *
-	 * @return void
-	 */
 	public function tear_down(): void {
+		if ( taxonomy_exists( self::TAX_SLUG ) ) {
+			unregister_taxonomy( self::TAX_SLUG );
+		}
+		if ( post_type_exists( self::CPT_SLUG ) ) {
+			unregister_post_type( self::CPT_SLUG );
+		}
 		update_option( 'show_on_front', 'posts' );
 		delete_option( 'page_on_front' );
 		delete_option( 'page_for_posts' );
@@ -54,126 +35,66 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 		parent::tear_down();
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* Shared expectations                                                    */
-	/* --------------------------------------------------------------------- */
-
 	/**
-	 * Assert the always-present site entities exist with the canonical @ids.
-	 *
-	 * Organization (default site representation) and WebSite are emitted on
-	 * every page, and the WebSite publisher must route to the site entity.
-	 *
 	 * @param array<int, array<string, mixed>> $graph Graph nodes.
-	 * @return void
 	 */
 	private function assert_site_entities_present( array $graph ): void {
 		$home = home_url( '/' );
-
-		$this->assertNotNull(
-			$this->node_by_id( $graph, Schema_Ids::organization( $home ) ),
-			'Organization node must be present on every page.'
-		);
+		$this->assertNotNull( $this->node_by_id( $graph, Schema_Ids::organization( $home ) ) );
 
 		$website = $this->node_by_id( $graph, Schema_Ids::website( $home ) );
-		$this->assertNotNull( $website, 'WebSite node must be present on every page.' );
-		$this->assertArrayHasKey( 'inLanguage', $website, 'WebSite must declare inLanguage.' );
-		$this->assertSame(
-			Site_Entity::id( $home ),
-			$website['publisher']['@id'] ?? null,
-			'WebSite publisher must route to the site entity.'
-		);
+		$this->assertNotNull( $website );
+		$this->assertArrayHasKey( 'inLanguage', $website );
+		$this->assertSame( Site_Entity::id( $home ), $website['publisher']['@id'] ?? null );
 	}
 
 	/**
-	 * Assert the single page node has the expected @type, canonical @id, the
-	 * WebSite isPartOf link, and a resolvable breadcrumb reference.
-	 *
-	 * @param array<int, array<string, mixed>> $graph         Graph nodes.
-	 * @param string                           $expected_type Expected page @type.
-	 * @param string                           $page_url      Canonical page URL.
-	 * @return array<string, mixed> The asserted page node.
+	 * @param array<int, array<string, mixed>> $graph Graph nodes.
+	 * @return array<string, mixed>
 	 */
 	private function assert_page_node( array $graph, string $expected_type, string $page_url ): array {
 		$node = $this->node_of_type( $graph, $expected_type );
 		$this->assertNotNull( $node, "Expected a {$expected_type} page node." );
+		$this->assertSame( Schema_Ids::webpage( $page_url ), $node['@id'] );
+		$this->assertSame( array( '@id' => Schema_Ids::website( home_url( '/' ) ) ), $node['isPartOf'] );
 
-		$home = home_url( '/' );
-		$this->assertSame( Schema_Ids::webpage( $page_url ), $node['@id'], 'Page @id must be the canonical webpage anchor.' );
-		$this->assertSame(
-			array( '@id' => Schema_Ids::website( $home ) ),
-			$node['isPartOf'],
-			'Page node must be part of the WebSite.'
-		);
-
-		// Exactly one page node of any page family per page.
 		$page_nodes = array_merge(
 			$this->nodes_of_type( $graph, 'WebPage' ),
 			$this->nodes_of_type( $graph, 'CollectionPage' ),
 			$this->nodes_of_type( $graph, 'ProfilePage' )
 		);
-		$this->assertCount( 1, $page_nodes, 'Exactly one page node (WebPage/CollectionPage/ProfilePage) per page.' );
+		$this->assertCount( 1, $page_nodes, 'Exactly one page node per page.' );
 
 		return $node;
 	}
 
 	/**
-	 * Assert a non-front page carries a breadcrumb reference AND that the
-	 * referenced BreadcrumbList node exists with the matching @id.
-	 *
-	 * @param array<int, array<string, mixed>> $graph    Graph nodes.
-	 * @param array<string, mixed>             $node     Page node.
-	 * @param string                           $page_url Canonical page URL.
-	 * @return array<string, mixed> The BreadcrumbList node.
+	 * @param array<int, array<string, mixed>> $graph Graph nodes.
+	 * @param array<string, mixed>             $node  Page node.
+	 * @return array<int, array<string, mixed>> Validated ListItems.
 	 */
-	private function assert_breadcrumb_present( array $graph, array $node, string $page_url ): array {
+	private function assert_breadcrumb( array $graph, array $node, string $page_url ): array {
 		$breadcrumb_id = Schema_Ids::breadcrumb( $page_url );
-
-		$this->assertSame(
-			array( '@id' => $breadcrumb_id ),
-			$node['breadcrumb'] ?? null,
-			'Non-front page must reference its BreadcrumbList.'
-		);
+		$this->assertSame( array( '@id' => $breadcrumb_id ), $node['breadcrumb'] ?? null );
 
 		$crumb = $this->node_by_id( $graph, $breadcrumb_id );
-		$this->assertNotNull( $crumb, 'Referenced BreadcrumbList node must exist.' );
+		$this->assertNotNull( $crumb );
 		$this->assertSame( 'BreadcrumbList', $crumb['@type'] );
-		$this->assertNotEmpty( $crumb['itemListElement'], 'BreadcrumbList must carry list items.' );
+		$this->assertNotEmpty( $crumb['itemListElement'] );
 
-		return $crumb;
-	}
-
-	/**
-	 * Assert breadcrumb ListItem positions are a 1-based contiguous sequence.
-	 *
-	 * @param array<string, mixed> $crumb BreadcrumbList node.
-	 * @return array<int, array<string, mixed>> The list items.
-	 */
-	private function assert_breadcrumb_positions( array $crumb ): array {
-		$items = $crumb['itemListElement'];
-		$position = 1;
-		foreach ( $items as $item ) {
+		$pos = 1;
+		foreach ( $crumb['itemListElement'] as $item ) {
 			$this->assertSame( 'ListItem', $item['@type'] );
-			$this->assertSame( $position, $item['position'], 'ListItem positions must be 1-based and contiguous.' );
-			$this->assertNotSame( '', (string) $item['name'], 'ListItem must carry a name.' );
-			++$position;
+			$this->assertSame( $pos, $item['position'] );
+			$this->assertNotSame( '', (string) $item['name'] );
+			++$pos;
 		}
 
-		return $items;
+		return $crumb['itemListElement'];
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 1-2. Front-page variants                                               */
-	/* --------------------------------------------------------------------- */
-
-	public function test_static_page_as_front_page_emits_root_webpage_without_breadcrumb(): void {
-		$page_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'Welcome Home',
-			)
-		);
+	public function test_static_front_page_emits_root_webpage_without_breadcrumb(): void {
+		$page_id = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Welcome Home' ) );
 		update_option( 'show_on_front', 'page' );
 		update_option( 'page_on_front', $page_id );
 
@@ -182,21 +103,12 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 		$this->assertGraphInvariants();
 		$this->assert_site_entities_present( $graph );
 
-		$node = $this->node_of_type( $graph, 'WebPage' );
-		$this->assertNotNull( $node );
-		$this->assertSame( Schema_Ids::webpage( $home ), $node['@id'] );
-		$this->assertSame(
-			array( '@id' => Schema_Ids::website( $home ) ),
-			$node['isPartOf']
-		);
-
-		// Front-page root: no breadcrumb reference and no BreadcrumbList node.
-		$this->assertArrayNotHasKey( 'breadcrumb', $node, 'Front-page root must not reference a breadcrumb.' );
-		$this->assertNull( $this->node_of_type( $graph, 'BreadcrumbList' ), 'Front-page root must not emit a BreadcrumbList.' );
+		$node = $this->assert_page_node( $graph, 'WebPage', $home );
+		$this->assertArrayNotHasKey( 'breadcrumb', $node );
+		$this->assertNull( $this->node_of_type( $graph, 'BreadcrumbList' ) );
 	}
 
-	public function test_blog_index_as_front_page_emits_collection_and_blog_without_breadcrumb(): void {
-		// Base set_up leaves show_on_front = posts; ensure it for clarity.
+	public function test_blog_index_front_page_emits_collection_and_blog_without_breadcrumb(): void {
 		update_option( 'show_on_front', 'posts' );
 		$this->make_post( array( 'post_title' => 'Front Blog Post' ) );
 
@@ -205,45 +117,24 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 		$this->assertGraphInvariants();
 		$this->assert_site_entities_present( $graph );
 
-		$node = $this->node_of_type( $graph, 'CollectionPage' );
-		$this->assertNotNull( $node );
-		$this->assertSame( Schema_Ids::webpage( $home ), $node['@id'] );
-
-		// Blog node present and linked to the WebSite + this page.
-		$blog = $this->node_of_type( $graph, 'Blog' );
-		$this->assertNotNull( $blog, 'Posts index must emit a Blog node.' );
-		$this->assertSame( array( '@id' => Schema_Ids::website( $home ) ), $blog['isPartOf'] );
-		$this->assertSame( Site_Entity::ref( $home ), $blog['publisher'] );
-
-		// Front-page root: no breadcrumb.
+		$node = $this->assert_page_node( $graph, 'CollectionPage', $home );
 		$this->assertArrayNotHasKey( 'breadcrumb', $node );
 		$this->assertNull( $this->node_of_type( $graph, 'BreadcrumbList' ) );
+
+		$blog = $this->node_of_type( $graph, 'Blog' );
+		$this->assertNotNull( $blog );
+		$this->assertSame( array( '@id' => Schema_Ids::website( $home ) ), $blog['isPartOf'] );
+		$this->assertSame( Site_Entity::ref( $home ), $blog['publisher'] );
+		$this->assertNotEmpty( $blog['blogPost'] ?? array() );
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 3. Separate posts page                                                 */
-	/* --------------------------------------------------------------------- */
-
 	public function test_separate_posts_page_emits_collection_blog_and_breadcrumb(): void {
-		$front_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'Front',
-			)
-		);
-		$posts_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'Journal',
-			)
-		);
+		$front_id = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Front' ) );
+		$posts_id = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Journal' ) );
 		update_option( 'show_on_front', 'page' );
 		update_option( 'page_on_front', $front_id );
 		update_option( 'page_for_posts', $posts_id );
-
-		$this->make_post( array( 'post_title' => 'A Journal Entry' ) );
+		$this->make_post( array( 'post_title' => 'Journal Entry' ) );
 
 		$posts_url = (string) get_permalink( $posts_id );
 		$graph     = $this->graph_for( $posts_url );
@@ -251,440 +142,289 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 		$this->assert_site_entities_present( $graph );
 
 		$node = $this->assert_page_node( $graph, 'CollectionPage', $posts_url );
-
-		// Blog node present on the posts index even when it is a separate page.
-		$this->assertNotNull( $this->node_of_type( $graph, 'Blog' ), 'Separate posts page must emit a Blog node.' );
-
-		// Breadcrumb: Home + the posts page.
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $posts_url );
-		$items = $this->assert_breadcrumb_positions( $crumb );
-		$this->assertGreaterThanOrEqual( 2, count( $items ), 'Posts-page breadcrumb should include Home and the posts page.' );
+		$this->assertNotNull( $this->node_of_type( $graph, 'Blog' ) );
+		$this->assertGreaterThanOrEqual( 2, count( $this->assert_breadcrumb( $graph, $node, $posts_url ) ) );
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 4. Single standard post                                                */
-	/* --------------------------------------------------------------------- */
-
-	public function test_single_standard_post_emits_webpage_blogposting_person_and_breadcrumb(): void {
+	public function test_single_post_emits_webpage_primary_image_article_person_and_breadcrumb(): void {
 		$author_id = $this->make_author( array( 'display_name' => 'Post Author' ) );
-		$post_id   = $this->make_post(
-			array(
-				'post_title'  => 'A Standard Post',
-				'post_author' => $author_id,
-			)
-		);
+		$post_id   = $this->make_post( array( 'post_title' => 'Standard Post', 'post_author' => $author_id ) );
+		$this->set_featured_image( $post_id );
 
 		$page  = (string) get_permalink( $post_id );
 		$graph = $this->graph_for( $page );
 		$this->assertGraphInvariants();
 		$this->assert_site_entities_present( $graph );
 
-		$node = $this->assert_page_node( $graph, 'WebPage', $page );
+		$node     = $this->assert_page_node( $graph, 'WebPage', $page );
+		$image_id = Schema_Ids::primary_image( $page );
 		$this->assertArrayHasKey( 'datePublished', $node );
 		$this->assertArrayHasKey( 'dateModified', $node );
+		$this->assertSame( array( '@id' => $image_id ), $node['primaryImageOfPage'] );
+		$this->assertSame( array( '@id' => $image_id ), $node['image'] );
 
-		// post-type default article schema is BlogPosting -> Article-family node present.
-		$article = $this->node_of_type( $graph, 'BlogPosting' );
-		$this->assertNotNull( $article, 'A standard post defaults to a BlogPosting node.' );
+		$image = $this->node_by_id( $graph, $image_id );
+		$this->assertNotNull( $image );
+		$this->assertSame( 'ImageObject', $image['@type'] );
+		$this->assertArrayHasKey( 'contentUrl', $image );
+
+		$article    = $this->node_of_type( $graph, 'BlogPosting' );
+		$author_ref = Schema_Ids::person_author( get_author_posts_url( $author_id ) );
+		$this->assertNotNull( $article );
 		$this->assertSame( Schema_Ids::webpage( $page ), $article['mainEntityOfPage']['@id'] );
+		$this->assertSame( $author_ref, $article['author']['@id'] );
+		$this->assertNotNull( $this->node_by_id( $graph, $author_ref ) );
 
-		// Author Person node exists and is referenced by the article.
-		$author_url = get_author_posts_url( $author_id );
-		$this->assertNotNull(
-			$this->node_by_id( $graph, Schema_Ids::person_author( $author_url ) ),
-			'Author Person node must exist.'
-		);
-		$this->assertSame(
-			Schema_Ids::person_author( $author_url ),
-			$article['author']['@id']
-		);
-
-		// Breadcrumb present.
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $page );
-		$this->assert_breadcrumb_positions( $crumb );
+		$this->assert_breadcrumb( $graph, $node, $page );
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 5. Single page (no article node by default)                            */
-	/* --------------------------------------------------------------------- */
+	public function test_single_page_hierarchical_breadcrumb_and_cpt_without_article(): void {
+		$parent_id = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Parent Section' ) );
+		$child_id  = self::factory()->post->create( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Child Page', 'post_parent' => $parent_id ) );
 
-	public function test_single_page_emits_webpage_without_article_node(): void {
-		$page_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'About Us',
-			)
-		);
-
-		$page  = (string) get_permalink( $page_id );
-		$graph = $this->graph_for( $page );
+		$child_url = (string) get_permalink( $child_id );
+		$graph     = $this->graph_for( $child_url );
 		$this->assertGraphInvariants();
 		$this->assert_site_entities_present( $graph );
 
-		$node = $this->assert_page_node( $graph, 'WebPage', $page );
-
-		// 'page' post type defaults to article type 'none' -> no Article-family node.
-		$this->assertNull( $this->node_of_type( $graph, 'Article' ), 'A page must not emit an Article node by default.' );
-		$this->assertNull( $this->node_of_type( $graph, 'BlogPosting' ), 'A page must not emit a BlogPosting node by default.' );
-		$this->assertNull( $this->node_of_type( $graph, 'NewsArticle' ), 'A page must not emit a NewsArticle node by default.' );
-
-		// Breadcrumb present even for a top-level page (Home + current).
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $page );
-		$this->assert_breadcrumb_positions( $crumb );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 6. Hierarchical page parent/child                                      */
-	/* --------------------------------------------------------------------- */
-
-	public function test_hierarchical_child_page_breadcrumb_contains_home_parent_child(): void {
-		$parent_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'Parent Section',
-			)
-		);
-		$child_id = self::factory()->post->create(
-			array(
-				'post_type'   => 'page',
-				'post_status' => 'publish',
-				'post_title'  => 'Child Page',
-				'post_parent' => $parent_id,
-			)
-		);
-
-		$page  = (string) get_permalink( $child_id );
-		$graph = $this->graph_for( $page );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'WebPage', $page );
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $page );
-		$items = $this->assert_breadcrumb_positions( $crumb );
-
-		// Trail must be Home + Parent + Child (>= 3 items), names in order.
-		$this->assertGreaterThanOrEqual( 3, count( $items ), 'Child-page breadcrumb must include Home, Parent and Child.' );
-
-		$names = array_map( static fn( array $item ): string => (string) $item['name'], $items );
-		$parent_pos = array_search( 'Parent Section', $names, true );
-		$child_pos  = array_search( 'Child Page', $names, true );
-		$this->assertNotFalse( $parent_pos, 'Breadcrumb must contain the parent page name.' );
-		$this->assertNotFalse( $child_pos, 'Breadcrumb must contain the child page name.' );
-		$this->assertLessThan( $child_pos, $parent_pos, 'Parent must precede child in the trail.' );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 7. Custom post type single                                             */
-	/* --------------------------------------------------------------------- */
-
-	public function test_custom_post_type_single_emits_webpage_without_article_node(): void {
-		$this->register_doc_cpt();
-
-		$cpt_id = self::factory()->post->create(
-			array(
-				'post_type'   => self::CPT_SLUG,
-				'post_status' => 'publish',
-				'post_title'  => 'A Documentation Entry',
-			)
-		);
-
-		$page = (string) get_permalink( $cpt_id );
-		// Rewrite-independent access; the canonical @id still resolves to $page.
-		$graph = $this->graph_for( home_url( '/?post_type=' . self::CPT_SLUG . '&p=' . $cpt_id ) );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'WebPage', $page );
-
-		// A CPT defaults to article type 'none' -> no Article-family node, graph valid.
-		$this->assertNull( $this->node_of_type( $graph, 'Article' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'BlogPosting' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'NewsArticle' ) );
-
-		// Singular CPT still gets a breadcrumb.
-		$this->assertNotNull( $this->node_by_id( $graph, Schema_Ids::breadcrumb( $page ) ) );
-		unset( $node );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 8-10. Taxonomy archives                                                */
-	/* --------------------------------------------------------------------- */
-
-	public function test_category_archive_emits_collection_page_with_breadcrumb_no_main_entity(): void {
-		$cat_id = self::factory()->category->create( array( 'name' => 'Announcements' ) );
-		$this->make_post(
-			array(
-				'post_title'    => 'Categorised Post',
-				'post_category' => array( $cat_id ),
-			)
-		);
-
-		$cat_url = (string) get_category_link( $cat_id );
-		$graph   = $this->graph_for( $cat_url );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'CollectionPage', $cat_url );
-		$this->assertArrayNotHasKey( 'mainEntity', $node, 'Category archive must not carry mainEntity.' );
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $cat_url );
-		$this->assert_breadcrumb_positions( $crumb );
-	}
-
-	public function test_tag_archive_emits_collection_page_with_breadcrumb(): void {
-		$tag_id = self::factory()->tag->create( array( 'name' => 'launch' ) );
-		$post_id = $this->make_post( array( 'post_title' => 'Tagged Post' ) );
-		wp_set_post_tags( $post_id, array( 'launch' ) );
-
-		$tag_url = (string) get_tag_link( $tag_id );
-		$graph   = $this->graph_for( $tag_url );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'CollectionPage', $tag_url );
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $tag_url );
-		$this->assert_breadcrumb_positions( $crumb );
-	}
-
-	public function test_custom_taxonomy_archive_emits_collection_page(): void {
-		$this->register_doc_cpt();
-		$this->register_topic_taxonomy();
-
-		$term = self::factory()->term->create(
-			array(
-				'taxonomy' => self::TAX_SLUG,
-				'name'     => 'Performance',
-			)
-		);
-		$cpt_id = self::factory()->post->create(
-			array(
-				'post_type'   => self::CPT_SLUG,
-				'post_status' => 'publish',
-				'post_title'  => 'Tuning Guide',
-			)
-		);
-		wp_set_object_terms( $cpt_id, array( (int) $term ), self::TAX_SLUG );
-
-		$term_url = get_term_link( (int) $term, self::TAX_SLUG );
-		$this->assertNotWPError( $term_url );
-		$term_url = (string) $term_url;
-
-		$term_obj = get_term( (int) $term, self::TAX_SLUG );
-		// Rewrite-independent access; the canonical @id still resolves to $term_url.
-		$graph = $this->graph_for( home_url( '/?taxonomy=' . self::TAX_SLUG . '&term=' . $term_obj->slug ) );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'CollectionPage', $term_url );
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $term_url );
-		$this->assert_breadcrumb_positions( $crumb );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 11. Date archives (year / month / day)                                 */
-	/* --------------------------------------------------------------------- */
-
-	/**
-	 * @dataProvider date_archive_provider
-	 *
-	 * @param string $granularity One of 'year', 'month', 'day'.
-	 * @return void
-	 */
-	public function test_date_archive_emits_collection_page( string $granularity ): void {
-		$post_date = '2024-03-09 08:30:00';
-		$this->make_post(
-			array(
-				'post_title' => "Dated {$granularity} Post",
-				'post_date'  => $post_date,
-			)
-		);
-
-		switch ( $granularity ) {
-			case 'year':
-				$url = (string) get_year_link( 2024 );
-				break;
-			case 'month':
-				$url = (string) get_month_link( 2024, 3 );
-				break;
-			default:
-				$url = (string) get_day_link( 2024, 3, 9 );
-				break;
+		$node = $this->assert_page_node( $graph, 'WebPage', $child_url );
+		foreach ( array( 'Article', 'BlogPosting', 'NewsArticle' ) as $article_type ) {
+			$this->assertNull( $this->node_of_type( $graph, $article_type ) );
 		}
 
-		$graph = $this->graph_for( $url );
+		$items      = $this->assert_breadcrumb( $graph, $node, $child_url );
+		$names      = array_column( $items, 'name' );
+		$parent_pos = array_search( 'Parent Section', $names, true );
+		$child_pos  = array_search( 'Child Page', $names, true );
+		$this->assertGreaterThanOrEqual( 3, count( $items ) );
+		$this->assertNotFalse( $parent_pos );
+		$this->assertNotFalse( $child_pos );
+		$this->assertLessThan( $child_pos, $parent_pos );
+
+		$this->register_doc_cpt();
+		$cpt_id  = self::factory()->post->create( array( 'post_type' => self::CPT_SLUG, 'post_status' => 'publish', 'post_title' => 'Doc Entry' ) );
+		$cpt_url = (string) get_permalink( $cpt_id );
+
+		$cpt_graph = $this->graph_for( home_url( '/?post_type=' . self::CPT_SLUG . '&p=' . $cpt_id ) );
 		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		$node = $this->assert_page_node( $graph, 'CollectionPage', $url );
-		$this->assertSame( $url, $node['url'], 'Canonical URL must reflect the date archive URL.' );
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $url );
-		$this->assert_breadcrumb_positions( $crumb );
+		$cpt_node = $this->assert_page_node( $cpt_graph, 'WebPage', $cpt_url );
+		$this->assertNull( $this->node_of_type( $cpt_graph, 'BlogPosting' ) );
+		$this->assert_breadcrumb( $cpt_graph, $cpt_node, $cpt_url );
 	}
 
 	/**
-	 * Date-archive granularities.
-	 *
 	 * @return array<string, array{0: string}>
 	 */
-	public static function date_archive_provider(): array {
+	public static function archive_context_provider(): array {
 		return array(
-			'year'  => array( 'year' ),
-			'month' => array( 'month' ),
-			'day'   => array( 'day' ),
+			'category'        => array( 'category' ),
+			'tag'             => array( 'tag' ),
+			'custom taxonomy' => array( 'custom_taxonomy' ),
+			'date year'       => array( 'date_year' ),
+			'date month'      => array( 'date_month' ),
+			'date day'        => array( 'date_day' ),
 		);
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 12. Author archive                                                     */
-	/* --------------------------------------------------------------------- */
+	/**
+	 * @dataProvider archive_context_provider
+	 */
+	public function test_archive_contexts_emit_collection_page( string $kind ): void {
+		$canonical = '';
+		$request   = '';
+
+		if ( 'category' === $kind ) {
+			$cat_id = self::factory()->category->create( array( 'name' => 'Announcements' ) );
+			$this->make_post( array( 'post_category' => array( $cat_id ) ) );
+			$canonical = (string) get_category_link( $cat_id );
+			$request   = $canonical;
+		} elseif ( 'tag' === $kind ) {
+			$tag_id  = self::factory()->tag->create( array( 'name' => 'launch' ) );
+			$post_id = $this->make_post();
+			wp_set_post_tags( $post_id, array( 'launch' ) );
+			$canonical = (string) get_tag_link( $tag_id );
+			$request   = $canonical;
+		} elseif ( 'custom_taxonomy' === $kind ) {
+			$this->register_doc_cpt();
+			$this->register_topic_taxonomy();
+			$term_id = (int) self::factory()->term->create( array( 'taxonomy' => self::TAX_SLUG, 'name' => 'Performance' ) );
+			$cpt_id  = self::factory()->post->create( array( 'post_type' => self::CPT_SLUG, 'post_status' => 'publish' ) );
+			wp_set_object_terms( $cpt_id, array( $term_id ), self::TAX_SLUG );
+			$term_url = get_term_link( $term_id, self::TAX_SLUG );
+			$this->assertNotWPError( $term_url );
+			$canonical = (string) $term_url;
+			$request   = home_url( '/?taxonomy=' . self::TAX_SLUG . '&term=' . get_term( $term_id, self::TAX_SLUG )->slug );
+		} else {
+			$this->make_post( array( 'post_date' => '2024-03-09 08:30:00' ) );
+			$canonical = match ( $kind ) {
+				'date_year'  => (string) get_year_link( 2024 ),
+				'date_month' => (string) get_month_link( 2024, 3 ),
+				default      => (string) get_day_link( 2024, 3, 9 ),
+			};
+			$request = $canonical;
+		}
+
+		$graph = $this->graph_for( $request );
+		$this->assertGraphInvariants();
+		$this->assert_site_entities_present( $graph );
+
+		$node = $this->assert_page_node( $graph, 'CollectionPage', $canonical );
+		$this->assertSame( $canonical, $node['url'] );
+		if ( 'category' === $kind ) {
+			$this->assertArrayNotHasKey( 'mainEntity', $node );
+		}
+		$this->assert_breadcrumb( $graph, $node, $canonical );
+	}
 
 	public function test_author_archive_emits_profile_page_with_main_entity_person(): void {
 		$author_id = $this->make_author( array( 'display_name' => 'Archived Author' ) );
-		$this->make_post(
-			array(
-				'post_title'  => 'Authored Post',
-				'post_author' => $author_id,
-			)
-		);
+		$this->make_post( array( 'post_author' => $author_id ) );
 
 		$author_url = get_author_posts_url( $author_id );
 		$graph      = $this->graph_for( $author_url );
 		$this->assertGraphInvariants();
 		$this->assert_site_entities_present( $graph );
 
-		$node = $this->assert_page_node( $graph, 'ProfilePage', $author_url );
-
-		// mainEntity references the author Person @id, which exists in the graph.
+		$node      = $this->assert_page_node( $graph, 'ProfilePage', $author_url );
 		$person_id = Schema_Ids::person_author( $author_url );
 		$this->assertSame( array( '@id' => $person_id ), $node['mainEntity'] );
-		$this->assertNotNull(
-			$this->node_by_id( $graph, $person_id ),
-			'Author Person node referenced by mainEntity must exist.'
-		);
-
-		$crumb = $this->assert_breadcrumb_present( $graph, $node, $author_url );
-		$this->assert_breadcrumb_positions( $crumb );
+		$this->assertSame( 'Archived Author', $this->node_by_id( $graph, $person_id )['name'] ?? null );
+		$this->assert_breadcrumb( $graph, $node, $author_url );
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 13. Search results                                                     */
-	/* --------------------------------------------------------------------- */
-
-	public function test_search_results_emit_webpage_with_breadcrumb_no_rich_nodes(): void {
-		$this->make_post( array( 'post_title' => 'Findable Needle Post' ) );
-
-		$search_url = (string) get_search_link( 'needle' );
-		$graph      = $this->graph_for( $search_url );
-		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
-
-		// Search is neither archive nor home -> WebPage, not CollectionPage.
-		$node = $this->node_of_type( $graph, 'WebPage' );
-		$this->assertNotNull( $node, 'Search results must use a WebPage node.' );
-		$this->assertNull( $this->node_of_type( $graph, 'CollectionPage' ), 'Search results must not be a CollectionPage.' );
-
-		// No article / blog rich nodes on a search page.
-		$this->assertNull( $this->node_of_type( $graph, 'BlogPosting' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'Article' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'Blog' ) );
-
-		// Breadcrumb present (Home + search label).
-		$page_url = $node['url'];
-		$crumb    = $this->assert_breadcrumb_present( $graph, $node, $page_url );
-		$items    = $this->assert_breadcrumb_positions( $crumb );
-		$this->assertGreaterThanOrEqual( 2, count( $items ), 'Search breadcrumb should include Home and the search label.' );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 14. 404                                                                */
-	/* --------------------------------------------------------------------- */
-
-	public function test_404_graph_has_no_page_node_but_satisfies_invariants(): void {
-		// A non-existent post id forces a genuine 404 in the test environment.
-		$graph = $this->graph_for( home_url( '/?p=99999999' ) );
-		$this->assertGraphInvariants();
-
-		// Org + WebSite still present; referential integrity already proven by invariants.
-		$this->assert_site_entities_present( $graph );
-
-		// No page node of any family on a 404.
-		$this->assertNull( $this->node_of_type( $graph, 'WebPage' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'CollectionPage' ) );
-		$this->assertNull( $this->node_of_type( $graph, 'ProfilePage' ) );
-	}
-
-	/* --------------------------------------------------------------------- */
-	/* 15. Paginated archive                                                  */
-	/* --------------------------------------------------------------------- */
-
-	public function test_paginated_blog_index_page_two_is_self_referencing_collection_page(): void {
+	public function test_search_404_paginated_and_cross_page_website_reconciliation(): void {
 		update_option( 'show_on_front', 'posts' );
 		update_option( 'posts_per_page', 2 );
-
-		// Five posts over two-per-page -> at least three pages.
+		$first_post = 0;
 		for ( $i = 1; $i <= 5; $i++ ) {
-			$this->make_post( array( 'post_title' => "Paged Post {$i}" ) );
+			$id = $this->make_post( array( 'post_title' => "Needle Post {$i}" ) );
+			if ( 1 === $i ) {
+				$first_post = $id;
+			}
 		}
 
-		// Use the rewrite-independent ?paged=2 form so the test reliably lands on a
-		// paginated view regardless of rewrite-rule state in the test environment.
-		$graph = $this->graph_for( home_url( '/?paged=2' ) );
+		// Search results -> WebPage + breadcrumb, no rich nodes.
+		$search_graph = $this->graph_for( (string) get_search_link( 'needle' ) );
 		$this->assertGraphInvariants();
-		$this->assert_site_entities_present( $graph );
+		$this->assert_site_entities_present( $search_graph );
+		$search_node = $this->node_of_type( $search_graph, 'WebPage' );
+		$this->assertNotNull( $search_node );
+		$this->assertNull( $this->node_of_type( $search_graph, 'CollectionPage' ) );
+		$this->assertNull( $this->node_of_type( $search_graph, 'BlogPosting' ) );
+		$this->assertNull( $this->node_of_type( $search_graph, 'Blog' ) );
+		$this->assertGreaterThanOrEqual( 2, count( $this->assert_breadcrumb( $search_graph, $search_node, (string) $search_node['url'] ) ) );
 
-		// Page node is the page-2 CollectionPage, self-referencing the paged canonical.
-		$node = $this->node_of_type( $graph, 'CollectionPage' );
-		$this->assertNotNull( $node );
+		// 404 -> no page node of any family, site entities intact.
+		$graph_404 = $this->graph_for( home_url( '/?p=99999999' ) );
+		$this->assertGraphInvariants();
+		$this->assert_site_entities_present( $graph_404 );
+		foreach ( array( 'WebPage', 'CollectionPage', 'ProfilePage' ) as $page_type ) {
+			$this->assertNull( $this->node_of_type( $graph_404, $page_type ) );
+		}
 
-		$expected = (string) get_pagenum_link( 2, false );
-		$this->assertSame( $expected, $node['url'], 'Paged page node url must be the page-2 canonical.' );
-		$this->assertSame( Schema_Ids::webpage( $expected ), $node['@id'], 'Paged page node @id must self-reference page 2.' );
+		// Paginated page 2 -> self-referencing CollectionPage.
+		$paged_graph = $this->graph_for( home_url( '/?paged=2' ) );
+		$this->assertGraphInvariants();
+		$paged_node = $this->node_of_type( $paged_graph, 'CollectionPage' );
+		$expected   = (string) get_pagenum_link( 2, false );
+		$this->assertSame( $expected, $paged_node['url'] ?? null );
+		$this->assertSame( Schema_Ids::webpage( $expected ), $paged_node['@id'] ?? null );
+
+		// Cross-page WebSite @id reconciliation (front page vs single post).
+		$website_id = Schema_Ids::website( home_url( '/' ) );
+		$front_site = $this->node_by_id( $this->graph_for( home_url( '/' ) ), $website_id );
+		$post_site  = $this->node_by_id( $this->graph_for( (string) get_permalink( $first_post ) ), $website_id );
+		$this->assertNotNull( $front_site );
+		$this->assertSame( $front_site['@id'], $post_site['@id'] ?? null );
 	}
 
-	/* --------------------------------------------------------------------- */
-	/* 16. WebSite reconciliation across contexts                             */
-	/* --------------------------------------------------------------------- */
+	public function test_multilingual_translation_wiring_for_webpage_and_article(): void {
+		update_option( 'pwseo_schema_article_post', 'BlogPosting' );
 
-	public function test_website_id_is_identical_on_front_page_and_single_post(): void {
-		update_option( 'show_on_front', 'posts' );
-		$post_id = $this->make_post( array( 'post_title' => 'Reconciled Post' ) );
+		$source_id = $this->make_post();
+		$de_id     = $this->make_post();
+		$fr_id     = $this->make_post();
+		$map       = array( 'en' => $source_id, 'de' => $de_id, 'fr' => $fr_id );
+		$urls      = array(
+			$source_id => home_url( '/exact/en/source/' ),
+			$de_id     => home_url( '/exact/de/translation/' ),
+			$fr_id     => home_url( '/exact/fr/translation/' ),
+		);
 
-		$home    = home_url( '/' );
-		$home_id = Schema_Ids::website( $home );
+		// Linked mode, source language -> workTranslation refs for both #webpage and #article.
+		$this->go_to( (string) get_permalink( $source_id ) );
+		$source_lang = $this->make_translation_provider( 'linked', 'en', $map, $urls );
+		$source_ctx  = Schema_Context::for_current_request( $source_lang );
+		$wp_source   = ( new WebPage_Provider( $source_lang ) )->provide_nodes( $source_ctx )[0];
+		$art_source  = ( new Schema_Article_Feature( $source_lang ) )->provide_nodes( $source_ctx )[0];
 
-		// Front page.
-		$front_graph = $this->graph_for( $home );
-		$this->assertGraphInvariants();
-		$front_website = $this->node_by_id( $front_graph, $home_id );
-		$this->assertNotNull( $front_website );
-		$this->assertSame( $home_id, $front_website['@id'] );
+		$this->assertSame(
+			array( Schema_Ids::ref( Schema_Ids::webpage( $urls[ $de_id ] ) ), Schema_Ids::ref( Schema_Ids::webpage( $urls[ $fr_id ] ) ) ),
+			$wp_source['workTranslation'] ?? array()
+		);
+		$this->assertArrayNotHasKey( 'translationOfWork', $wp_source );
+		$this->assertSame(
+			array( Schema_Ids::ref( Schema_Ids::node( $urls[ $de_id ], 'article' ) ), Schema_Ids::ref( Schema_Ids::node( $urls[ $fr_id ], 'article' ) ) ),
+			$art_source['workTranslation'] ?? array()
+		);
+		$this->assertArrayNotHasKey( 'translationOfWork', $art_source );
 
-		// Single post.
-		$post_graph = $this->graph_for( (string) get_permalink( $post_id ) );
-		$this->assertGraphInvariants();
-		$post_website = $this->node_by_id( $post_graph, $home_id );
-		$this->assertNotNull( $post_website );
-		$this->assertSame( $home_id, $post_website['@id'] );
+		// Linked mode, translation language -> translationOfWork ref pointing to source.
+		$this->go_to( (string) get_permalink( $de_id ) );
+		$de_lang = $this->make_translation_provider( 'linked', 'de', $map, $urls );
+		$de_ctx  = Schema_Context::for_current_request( $de_lang );
+		$wp_de   = ( new WebPage_Provider( $de_lang ) )->provide_nodes( $de_ctx )[0];
+		$art_de  = ( new Schema_Article_Feature( $de_lang ) )->provide_nodes( $de_ctx )[0];
 
-		// Same site entity @id reconciles across both contexts.
-		$this->assertSame( $front_website['@id'], $post_website['@id'] );
+		$this->assertSame( Schema_Ids::ref( Schema_Ids::webpage( $urls[ $source_id ] ) ), $wp_de['translationOfWork'] ?? array() );
+		$this->assertArrayNotHasKey( 'workTranslation', $wp_de );
+		$this->assertSame( Schema_Ids::ref( Schema_Ids::node( $urls[ $source_id ], 'article' ) ), $art_de['translationOfWork'] ?? array() );
+		$this->assertArrayNotHasKey( 'workTranslation', $art_de );
+
+		// Integrated mode -> no translation links on either node.
+		$this->go_to( (string) get_permalink( $source_id ) );
+		$int_lang = $this->make_translation_provider( 'integrated', 'en', $map, $urls );
+		$int_ctx  = Schema_Context::for_current_request( $int_lang );
+		$wp_int   = ( new WebPage_Provider( $int_lang ) )->provide_nodes( $int_ctx )[0];
+		$art_int  = ( new Schema_Article_Feature( $int_lang ) )->provide_nodes( $int_ctx )[0];
+
+		foreach ( array( $wp_int, $art_int ) as $node ) {
+			$this->assertArrayNotHasKey( 'translationOfWork', $node );
+			$this->assertArrayNotHasKey( 'workTranslation', $node );
+		}
 	}
-
-	/* --------------------------------------------------------------------- */
-	/* CPT / taxonomy registration helpers                                    */
-	/* --------------------------------------------------------------------- */
 
 	/**
-	 * Register a public custom post type for CPT scenarios and flush rewrites.
-	 *
-	 * @return void
+	 * @param array<string, int> $translations Language-to-post map.
+	 * @param array<int, string> $exact_urls   Exact URLs keyed by post ID.
 	 */
+	private function make_translation_provider( string $mode, string $current, array $translations, array $exact_urls ): Language_Provider_Interface {
+		return new class( $mode, $current, $translations, $exact_urls ) extends Null_Provider {
+			/**
+			 * @param array<string, int> $translations Map.
+			 * @param array<int, string> $exact_urls   URLs.
+			 */
+			public function __construct(
+				private string $mode,
+				private string $current,
+				private array $translations,
+				private array $exact_urls
+			) {}
+
+			public function get_active_languages(): array { return array_keys( $this->translations ); }
+			public function get_current_language(): string { return $this->current; }
+			public function get_default_language(): string { return 'en'; }
+			public function is_multilingual(): bool { return true; }
+			public function get_language_locale( string $language ): string { return $language . '_CH'; }
+			public function get_language_home_url( string $language ): string { return home_url( '/' . $language . '/' ); }
+			public function get_post_language( int $post_id ): string { return $this->current; }
+			public function get_post_type_mode( string $post_type ): string { return $this->mode; }
+			public function get_post_translations( int $post_id ): array { return $this->translations; }
+			public function get_post_translation( int $post_id, string $language ): int { return $this->translations[ $language ] ?? 0; }
+			public function get_exact_post_url( int $post_id ): string { return $this->exact_urls[ $post_id ] ?? ''; }
+		};
+	}
+
 	private function register_doc_cpt(): void {
 		register_post_type(
 			self::CPT_SLUG,
@@ -696,15 +436,9 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 				'supports'    => array( 'title', 'editor', 'author', 'thumbnail' ),
 			)
 		);
-
 		flush_rewrite_rules( false );
 	}
 
-	/**
-	 * Register a public custom taxonomy bound to the doc CPT and flush rewrites.
-	 *
-	 * @return void
-	 */
 	private function register_topic_taxonomy(): void {
 		register_taxonomy(
 			self::TAX_SLUG,
@@ -716,7 +450,6 @@ final class PageContextCoverageTest extends Schema_Graph_TestCase {
 				'rewrite'      => array( 'slug' => 'topic' ),
 			)
 		);
-
 		flush_rewrite_rules( false );
 	}
 }

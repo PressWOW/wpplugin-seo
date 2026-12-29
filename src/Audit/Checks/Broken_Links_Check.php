@@ -2,9 +2,6 @@
 /**
  * Broken links audit check.
  *
- * Extracts all <a href> links from the page and checks each for broken
- * (4xx/5xx), redirected (3xx), or working (200) status.
- *
  * @package PressWOW\SEO\Audit\Checks
  */
 
@@ -14,21 +11,10 @@ namespace PressWOW\SEO\Audit\Checks;
 
 use PressWOW\SEO\Audit\Audit_Result;
 use PressWOW\SEO\Audit\Url_Fetcher;
-use PressWOW\SEO\Contracts\Audit_Check_Interface;
 
-/**
- * Checks all links on the page for broken URLs.
- */
-class Broken_Links_Check implements Audit_Check_Interface {
+class Broken_Links_Check extends Abstract_Audit_Check {
 
-	/**
-	 * Schemes to skip (non-HTTP resources).
-	 */
-	private const SKIP_SCHEMES = array( 'mailto', 'tel', 'javascript', 'data', 'blob', 'ftp' );
-
-	/**
-	 * Maximum number of unique links checked per page to bound outbound HEAD requests.
-	 */
+	private const SKIP_SCHEMES      = array( 'mailto', 'tel', 'javascript', 'data', 'blob', 'ftp' );
 	public const MAX_LINKS_TO_CHECK = 50;
 
 	public function get_id(): string {
@@ -49,285 +35,112 @@ class Broken_Links_Check implements Audit_Check_Interface {
 
 	public function run( Url_Fetcher $fetcher, string $url ): Audit_Result {
 		$body = $fetcher->get_body( $url );
-
 		if ( '' === $body ) {
-			return new Audit_Result(
-				Audit_Result::STATUS_RED,
-				'<p>' . esc_html__( 'Could not fetch the page to check links.', 'presswow-seo' ) . '</p>'
-			);
+			return $this->fetch_failed( __( 'Could not fetch the page to check links.', 'presswow-seo' ) );
 		}
 
-		// Extract all <a href="…">…</a> with their text content.
 		preg_match_all( '/<a\s[^>]*href=["\']([^"\']*)["\'][^>]*>(.*?)<\/a>/is', $body, $matches );
-		$raw_hrefs = $matches[1];
-		$raw_texts = $matches[2];
 
-		// Resolve and filter URLs, keeping the first link text per URL.
-		$parsed_page = wp_parse_url( $url );
-		$origin      = ( $parsed_page['scheme'] ?? 'https' ) . '://' . ( $parsed_page['host'] ?? '' );
-		$urls        = array();
-		$link_texts  = array();
-
-		foreach ( $raw_hrefs as $i => $href ) {
-			$resolved = $this->resolve_href( $href, $url, $origin );
-			if ( null === $resolved ) {
+		$link_texts = array();
+		foreach ( $matches[1] as $i => $href ) {
+			$resolved = $this->resolve_href( $href, $url );
+			if ( null === $resolved || isset( $link_texts[ $resolved ] ) ) {
 				continue;
 			}
-			$text = trim( wp_strip_all_tags( $raw_texts[ $i ] ) );
-
-			// Skip WordPress email-protection placeholders.
-			if ( '[email&#160;protected]' === $text || '[email protected]' === $text ) {
-				continue;
-			}
-
-			if ( ! isset( $link_texts[ $resolved ] ) ) {
+			$text = trim( wp_strip_all_tags( $matches[2][ $i ] ) );
+			if ( '[email&#160;protected]' !== $text && '[email protected]' !== $text ) {
 				$link_texts[ $resolved ] = '' !== $text ? $text : $href;
-				$urls[]                  = $resolved;
 			}
 		}
 
-		if ( empty( $urls ) ) {
-			return new Audit_Result(
-				Audit_Result::STATUS_GREEN,
-				'<p>' . esc_html__( 'No links found on this page.', 'presswow-seo' ) . '</p>'
-			);
+		if ( array() === $link_texts ) {
+			return new Audit_Result( Audit_Result::STATUS_GREEN, '<p>' . esc_html__( 'No links found on this page.', 'presswow-seo' ) . '</p>' );
 		}
 
-		// Cap outbound HEAD requests per page to bound audit execution time.
-		$total_found = count( $urls );
-		$urls        = array_slice( $urls, 0, self::MAX_LINKS_TO_CHECK );
-
-		// Check each URL.
-		$broken    = array();
-		$blocked   = array();
-		$redirects = array();
-		$ok        = array();
-		$errors    = array();
+		$total_found = count( $link_texts );
+		$urls        = array_slice( array_keys( $link_texts ), 0, self::MAX_LINKS_TO_CHECK );
+		$groups      = array(
+			'broken'    => array(),
+			'blocked'   => array(),
+			'errors'    => array(),
+			'redirects' => array(),
+			'ok'        => array(),
+		);
 
 		foreach ( $urls as $link_url ) {
-			$status = $fetcher->head_status( $link_url );
-
-			if ( 0 === $status ) {
-				$errors[] = $link_url;
-			} elseif ( 403 === $status ) {
-				$blocked[] = array(
-					'url'    => $link_url,
-					'status' => $status,
-				);
-			} elseif ( $status >= 400 ) {
-				$broken[] = array(
-					'url'    => $link_url,
-					'status' => $status,
-				);
-			} elseif ( $status >= 300 ) {
-				$redirects[] = array(
-					'url'    => $link_url,
-					'status' => $status,
-				);
-			} else {
-				$ok[] = array(
-					'url'    => $link_url,
-					'status' => $status,
-				);
-			}
+			$status                 = $fetcher->head_status( $link_url );
+			list( $bucket, $badge ) = match ( true ) {
+				0 === $status   => array( 'errors', __( 'Error', 'presswow-seo' ) ),
+				403 === $status => array( 'blocked', __( 'HTTP 403 (blocked)', 'presswow-seo' ) ),
+				$status >= 400  => array( 'broken', 'HTTP ' . $status ),
+				$status >= 300  => array( 'redirects', 'HTTP ' . $status ),
+				default         => array( 'ok', 'HTTP ' . $status ),
+			};
+			$groups[ $bucket ][ $link_url ] = $badge;
 		}
 
-		// Build output.
 		$total = count( $urls );
 		$html  = '<p>' . sprintf(
 			/* translators: 1: total links, 2: working, 3: redirects, 4: broken, 5: unreachable, 6: blocked */
 			esc_html__( 'Checked %1$d links: %2$d working, %3$d redirected, %4$d broken, %5$d unreachable, %6$d blocked.', 'presswow-seo' ),
 			$total,
-			count( $ok ),
-			count( $redirects ),
-			count( $broken ),
-			count( $errors ),
-			count( $blocked )
+			count( $groups['ok'] ),
+			count( $groups['redirects'] ),
+			count( $groups['broken'] ),
+			count( $groups['errors'] ),
+			count( $groups['blocked'] )
 		) . '</p>';
 
-		if ( ! empty( $broken ) ) {
-			$html .= '<div class="pwseo-audit__link-group">';
-			$html .= '<strong>' . esc_html__( 'Broken links', 'presswow-seo' ) . '</strong>';
-			$html .= '<ul class="pwseo-audit__link-list">';
-			foreach ( $broken as $item ) {
-				$text  = $link_texts[ $item['url'] ] ?? '';
-				$label = '' !== $text ? $this->truncate_text( $text, 50 ) : '';
-				$html .= '<li>';
-				$html .= '<span class="pwseo-audit__badge pwseo-audit__badge--red">HTTP ' . $item['status'] . '</span> ';
-				if ( '' !== $label ) {
-					$html .= '"<strong>' . esc_html( $label ) . '</strong>" → ';
-				}
-				$html .= '<code>' . esc_html( $this->truncate_url( $item['url'] ) ) . '</code>';
-				$html .= '</li>';
-			}
-			$html .= '</ul></div>';
-		}
-
-		if ( ! empty( $blocked ) ) {
-			$html .= '<div class="pwseo-audit__link-group">';
-			$html .= '<strong>' . esc_html__( 'Blocked links', 'presswow-seo' ) . '</strong>';
-			$html .= '<ul class="pwseo-audit__link-list">';
-			foreach ( $blocked as $item ) {
-				$text  = $link_texts[ $item['url'] ] ?? '';
-				$label = '' !== $text ? $this->truncate_text( $text, 50 ) : '';
-				$html .= '<li>';
-				$html .= '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">' . esc_html__( 'HTTP 403 (blocked)', 'presswow-seo' ) . '</span> ';
-				if ( '' !== $label ) {
-					$html .= '"<strong>' . esc_html( $label ) . '</strong>" → ';
-				}
-				$html .= '<code>' . esc_html( $this->truncate_url( $item['url'] ) ) . '</code>';
-				$html .= '</li>';
-			}
-			$html .= '</ul>';
-			$html .= '<p><em>' . esc_html__( 'Some websites block automated requests. These links may still be accessible in a browser.', 'presswow-seo' ) . '</em></p>';
-			$html .= '</div>';
-		}
-
-		if ( ! empty( $errors ) ) {
-			$html .= '<div class="pwseo-audit__link-group">';
-			$html .= '<strong>' . esc_html__( 'Unreachable links', 'presswow-seo' ) . '</strong>';
-			$html .= '<ul class="pwseo-audit__link-list">';
-			foreach ( $errors as $error_url ) {
-				$text  = $link_texts[ $error_url ] ?? '';
-				$label = '' !== $text ? $this->truncate_text( $text, 50 ) : '';
-				$html .= '<li>';
-				$html .= '<span class="pwseo-audit__badge pwseo-audit__badge--red">' . esc_html__( 'Error', 'presswow-seo' ) . '</span> ';
-				if ( '' !== $label ) {
-					$html .= '"<strong>' . esc_html( $label ) . '</strong>" → ';
-				}
-				$html .= '<code>' . esc_html( $this->truncate_url( $error_url ) ) . '</code>';
-				$html .= '</li>';
-			}
-			$html .= '</ul></div>';
-		}
-
-		if ( ! empty( $redirects ) ) {
-			$html .= '<div class="pwseo-audit__link-group">';
-			$html .= '<strong>' . esc_html__( 'Redirected links', 'presswow-seo' ) . '</strong>';
-			$html .= '<ul class="pwseo-audit__link-list">';
-			foreach ( $redirects as $item ) {
-				$text  = $link_texts[ $item['url'] ] ?? '';
-				$label = '' !== $text ? $this->truncate_text( $text, 50 ) : '';
-				$html .= '<li>';
-				$html .= '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">HTTP ' . $item['status'] . '</span> ';
-				if ( '' !== $label ) {
-					$html .= '"<strong>' . esc_html( $label ) . '</strong>" → ';
-				}
-				$html .= '<code>' . esc_html( $this->truncate_url( $item['url'] ) ) . '</code>';
-				$html .= '</li>';
-			}
-			$html .= '</ul></div>';
-		}
-
-		if ( ! empty( $ok ) ) {
-			$html .= '<div class="pwseo-audit__link-group">';
-			$html .= '<strong>' . esc_html__( 'Working links', 'presswow-seo' ) . '</strong>';
-			$html .= '<ul class="pwseo-audit__link-list">';
-			foreach ( $ok as $item ) {
-				$text  = $link_texts[ $item['url'] ] ?? '';
-				$label = '' !== $text ? $this->truncate_text( $text, 50 ) : '';
-				$html .= '<li>';
-				$html .= '<span class="pwseo-audit__badge pwseo-audit__badge--green">HTTP ' . $item['status'] . '</span> ';
-				if ( '' !== $label ) {
-					$html .= '"<strong>' . esc_html( $label ) . '</strong>" → ';
-				}
-				$html .= '<code>' . esc_html( $this->truncate_url( $item['url'] ) ) . '</code>';
-				$html .= '</li>';
-			}
-			$html .= '</ul></div>';
-		}
+		$html .= $this->render_link_group( __( 'Broken links', 'presswow-seo' ), $groups['broken'], $link_texts, 'red' );
+		$html .= $this->render_link_group( __( 'Blocked links', 'presswow-seo' ), $groups['blocked'], $link_texts, 'yellow', __( 'Some websites block automated requests. These links may still be accessible in a browser.', 'presswow-seo' ) );
+		$html .= $this->render_link_group( __( 'Unreachable links', 'presswow-seo' ), $groups['errors'], $link_texts, 'red' );
+		$html .= $this->render_link_group( __( 'Redirected links', 'presswow-seo' ), $groups['redirects'], $link_texts, 'yellow' );
+		$html .= $this->render_link_group( __( 'Working links', 'presswow-seo' ), $groups['ok'], $link_texts, 'green' );
 
 		if ( $total_found > $total ) {
-			$html .= '<p><em>' . sprintf(
-				/* translators: 1: checked link count, 2: total unique links found */
-				esc_html__( 'Checked the first %1$d of %2$d unique links on this page.', 'presswow-seo' ),
-				$total,
-				$total_found
-			) . '</em></p>';
+			/* translators: 1: checked link count, 2: total unique links found */
+			$html .= '<p><em>' . sprintf( esc_html__( 'Checked the first %1$d of %2$d unique links on this page.', 'presswow-seo' ), $total, $total_found ) . '</em></p>';
 		}
 
-		// Determine status.
-		if ( ! empty( $broken ) || ! empty( $errors ) ) {
-			return new Audit_Result( Audit_Result::STATUS_RED, $html );
-		}
-
-		if ( ! empty( $redirects ) || ! empty( $blocked ) ) {
-			return new Audit_Result( Audit_Result::STATUS_YELLOW, $html );
-		}
-
-		return new Audit_Result( Audit_Result::STATUS_GREEN, $html );
+		$status = Audit_Result::from_counts( count( $groups['broken'] ) + count( $groups['errors'] ), count( $groups['redirects'] ) + count( $groups['blocked'] ) );
+		return new Audit_Result( $status, $html );
 	}
 
 	/**
-	 * Resolve an href value to an absolute URL, or null if it should be skipped.
-	 *
-	 * @param string $href   Raw href attribute value.
-	 * @param string $page   The page URL (for relative resolution).
-	 * @param string $origin Scheme + host of the page.
-	 * @return string|null Absolute URL or null to skip.
+	 * @param array<string, string> $items
+	 * @param array<string, string> $link_texts
 	 */
-	private function resolve_href( string $href, string $page, string $origin ): ?string {
-		$href = trim( $href );
+	private function render_link_group( string $heading, array $items, array $link_texts, string $badge_color, string $note = '' ): string {
+		if ( array() === $items ) {
+			return '';
+		}
 
-		// Skip empty, fragment-only, and non-HTTP schemes.
+		$html = '<div class="pwseo-audit__link-group"><strong>' . esc_html( $heading ) . '</strong><ul class="pwseo-audit__link-list">';
+		foreach ( $items as $link_url => $badge ) {
+			$raw   = $link_texts[ $link_url ] ?? '';
+			$label = '' !== $raw ? $this->truncate( preg_replace( '/\s+/', ' ', $raw ) ?? $raw, 50 ) : '';
+			$html .= '<li>' . $this->badge( $badge_color, $badge ) . ' '
+			. ( '' !== $label ? '"<strong>' . esc_html( $label ) . '</strong>" → ' : '' )
+			. $this->code( $this->truncate( $link_url, 80 ) ) . '</li>';
+		}
+
+		return $html . '</ul>' . ( '' !== $note ? '<p><em>' . esc_html( $note ) . '</em></p>' : '' ) . '</div>';
+	}
+
+	private function resolve_href( string $href, string $page ): ?string {
+		$href = trim( $href );
 		if ( '' === $href || '#' === $href[0] ) {
 			return null;
 		}
 
+		$lower = strtolower( $href );
 		foreach ( self::SKIP_SCHEMES as $scheme ) {
-			if ( str_starts_with( $href, $scheme . ':' ) ) {
+			if ( str_starts_with( $lower, $scheme . ':' ) ) {
 				return null;
 			}
 		}
 
-		// Protocol-relative URL.
-		if ( str_starts_with( $href, '//' ) ) {
-			$parsed_scheme = wp_parse_url( $page, PHP_URL_SCHEME );
-			$page_scheme   = is_string( $parsed_scheme ) ? $parsed_scheme : 'https';
-			return $page_scheme . ':' . $href;
-		}
-
-		// Absolute URL.
-		if ( preg_match( '#^https?://#i', $href ) ) {
-			return $href;
-		}
-
-		// Root-relative URL.
-		if ( '/' === $href[0] ) {
-			return $origin . $href;
-		}
-
-		// Relative URL — resolve against the page path.
-		$base = preg_replace( '#/[^/]*$#', '/', $page );
-		return ( is_string( $base ) ? $base : trailingslashit( $origin ) ) . $href;
-	}
-
-	/**
-	 * Truncate a URL for display.
-	 *
-	 * @param string $url URL to truncate.
-	 * @return string Truncated URL.
-	 */
-	private function truncate_url( string $url ): string {
-		if ( mb_strlen( $url ) <= 80 ) {
-			return $url;
-		}
-		return mb_substr( $url, 0, 77 ) . '…';
-	}
-
-	/**
-	 * Truncate text for display.
-	 *
-	 * @param string $text   Text to truncate.
-	 * @param int    $length Max length.
-	 * @return string Truncated text.
-	 */
-	private function truncate_text( string $text, int $length = 50 ): string {
-		$collapsed = preg_replace( '/\s+/', ' ', $text );
-		$text      = is_string( $collapsed ) ? $collapsed : $text;
-		if ( mb_strlen( $text ) <= $length ) {
-			return $text;
-		}
-		return mb_substr( $text, 0, $length - 1 ) . '…';
+		$resolved = \WP_Http::make_absolute_url( $href, $page );
+		return $this->is_http_url( $resolved ) ? $resolved : null;
 	}
 }

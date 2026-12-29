@@ -10,623 +10,316 @@ declare( strict_types=1 );
 namespace PressWOW\SEO\Features\SchemaPost;
 
 /**
- * Catalog of supported per-post rich schema types and key normalization.
+ * Catalog of supported per-post rich schema types and payload sanitization.
  */
 final class Schema_Type_Catalog {
 
-	/**
-	 * Schema types with their labels, descriptions, icons, and field definitions.
-	 *
-	 * @var array<string, array<string, mixed>>
-	 */
-	public const TYPES = array(
-		'Product'             => array(
-			'label'       => 'Product',
-			'description' => 'Add price, availability, and reviews for products you sell or review',
-			'icon'        => 'cart',
-			'fields'      => array(
-				'price'        => array(
-					'label'    => 'Price',
-					'type'     => 'text',
-					'required' => true,
-					'help'     => 'e.g. 29.99',
-				),
-				'currency'     => array(
-					'label'    => 'Currency',
-					'type'     => 'select',
-					'required' => true,
-					'options'  => array(
-						'USD' => 'USD',
-						'EUR' => 'EUR',
-						'GBP' => 'GBP',
-						'CHF' => 'CHF',
-						'CAD' => 'CAD',
-						'AUD' => 'AUD',
-						'JPY' => 'JPY',
-					),
-				),
-				'availability' => array(
-					'label'   => 'Availability',
-					'type'    => 'select',
-					'options' => array(
-						''             => '— Select —',
-						'InStock'      => 'In Stock',
-						'OutOfStock'   => 'Out of Stock',
-						'PreOrder'     => 'Pre-Order',
-						'Discontinued' => 'Discontinued',
-					),
-				),
-				'brand'        => array(
-					'label' => 'Brand',
-					'type'  => 'text',
-					'help'  => 'e.g. Apple, Nike, Samsung',
-				),
-				'sku'          => array(
-					'label' => 'SKU',
-					'type'  => 'text',
-					'help'  => 'Your unique product identifier',
-				),
-				'ratingValue'  => array(
-					'label' => 'Rating',
-					'type'  => 'text',
-					'help'  => 'Average rating, e.g. 4.5',
-				),
-				'reviewCount'  => array(
-					'label' => 'Review count',
-					'type'  => 'text',
-					'help'  => 'Total number of reviews',
-				),
-			),
+	/** @var array<string, string> */
+	private const CURRENCIES = array(
+		'USD' => 'USD',
+		'EUR' => 'EUR',
+		'GBP' => 'GBP',
+		'CHF' => 'CHF',
+		'CAD' => 'CAD',
+		'AUD' => 'AUD',
+		'JPY' => 'JPY',
+	);
+
+	/** @var array<string, array<string, string>> */
+	private const OPTION_SETS = array(
+		'currency'        => self::CURRENCIES,
+		'opt_currency'    => array( '' => '— Select —' ) + self::CURRENCIES,
+		'availability'    => array(
+			''             => '— Select —',
+			'InStock'      => 'In Stock',
+			'OutOfStock'   => 'Out of Stock',
+			'PreOrder'     => 'Pre-Order',
+			'Discontinued' => 'Discontinued',
 		),
-		'Event'               => array(
-			'label'       => 'Event',
-			'description' => 'Add dates, location, and ticket info for events',
-			'icon'        => 'calendar-alt',
-			'fields'      => array(
-				'startDate'          => array(
-					'label'    => 'Start date/time',
-					'type'     => 'datetime-local',
-					'required' => true,
-				),
-				'endDate'            => array(
-					'label' => 'End date/time',
-					'type'  => 'datetime-local',
-				),
-				'locationName'       => array(
-					'label'            => 'Location name',
-					'type'             => 'text',
-					'help'             => 'e.g. Madison Square Garden',
-					'source'           => 'location',
-					'locationResolver' => 'locationName',
-				),
-				'locationAddress'    => array(
-					'label'            => 'Location address',
-					'type'             => 'text',
-					'help'             => 'Full address including city and country',
-					'source'           => 'location',
-					'locationResolver' => 'formattedAddress',
-				),
-				'attendanceMode'     => array(
-					'label'   => 'Attendance',
-					'type'    => 'select',
-					'options' => array(
-						''        => '— Select —',
-						'Offline' => 'Offline',
-						'Online'  => 'Online',
-						'Mixed'   => 'Mixed',
-					),
-				),
-				'virtualLocationUrl' => array(
-					'label' => 'Virtual event URL',
-					'type'  => 'url',
-					'help'  => 'URL for online attendance — used when Attendance is Online or Mixed',
-				),
-				'eventStatus'        => array(
-					'label'   => 'Status',
-					'type'    => 'select',
-					'options' => array(
-						''            => '— Select —',
-						'Scheduled'   => 'Scheduled',
-						'Cancelled'   => 'Cancelled',
-						'Rescheduled' => 'Rescheduled',
-						'Postponed'   => 'Postponed',
-					),
-				),
-				'offerPrice'         => array(
-					'label' => 'Ticket price',
-					'type'  => 'text',
-					'help'  => 'e.g. 49.00 — use 0 for free events',
-				),
-				'offerCurrency'      => array(
-					'label'   => 'Ticket currency',
-					'type'    => 'select',
-					'options' => array(
-						''    => '— Select —',
-						'USD' => 'USD',
-						'EUR' => 'EUR',
-						'GBP' => 'GBP',
-						'CHF' => 'CHF',
-						'CAD' => 'CAD',
-						'AUD' => 'AUD',
-						'JPY' => 'JPY',
-					),
-				),
-				'offerUrl'           => array(
-					'label' => 'Ticket URL',
-					'type'  => 'url',
-					'help'  => 'Link to buy tickets',
-				),
-				'performerName'      => array(
-					'label' => 'Performer',
-					'type'  => 'text',
-					'help'  => 'e.g. Taylor Swift, The Rolling Stones',
-				),
-			),
+		'attendance'      => array(
+			''        => '— Select —',
+			'Offline' => 'Offline',
+			'Online'  => 'Online',
+			'Mixed'   => 'Mixed',
 		),
-		'Recipe'              => array(
-			'label'       => 'Recipe',
-			'description' => 'Add cooking time, ingredients, and nutrition for recipes',
-			'icon'        => 'food',
-			'fields'      => array(
-				'prepTime'       => array(
-					'label' => 'Prep time',
-					'type'  => 'number',
-					'help'  => 'In minutes',
-				),
-				'cookTime'       => array(
-					'label' => 'Cook time',
-					'type'  => 'number',
-					'help'  => 'In minutes',
-				),
-				'totalTime'      => array(
-					'label' => 'Total time',
-					'type'  => 'number',
-					'help'  => 'In minutes — leave empty to auto-calculate',
-				),
-				'recipeYield'    => array(
-					'label' => 'Servings',
-					'type'  => 'text',
-					'help'  => 'e.g. 4 servings, 12 cookies',
-				),
-				'recipeCategory' => array(
-					'label' => 'Category',
-					'type'  => 'text',
-					'help'  => 'e.g. Dessert, Main Course, Appetizer',
-				),
-				'recipeCuisine'  => array(
-					'label' => 'Cuisine',
-					'type'  => 'text',
-					'help'  => 'e.g. Italian, Mexican, Japanese',
-				),
-				'ingredients'    => array(
-					'label' => 'Ingredients',
-					'type'  => 'textarea',
-					'help'  => 'One ingredient per line, e.g. 200g flour',
-				),
-				'instructions'   => array(
-					'label' => 'Instructions',
-					'type'  => 'textarea',
-					'help'  => 'One step per line',
-				),
-				'calories'       => array(
-					'label' => 'Calories',
-					'type'  => 'text',
-					'help'  => 'Per serving, e.g. 250',
-				),
-			),
+		'event_status'    => array(
+			''            => '— Select —',
+			'Scheduled'   => 'Scheduled',
+			'Cancelled'   => 'Cancelled',
+			'Rescheduled' => 'Rescheduled',
+			'Postponed'   => 'Postponed',
 		),
-		'VideoObject'         => array(
-			'label'       => 'Video',
-			'description' => 'Add video details like duration and thumbnail for video content',
-			'icon'        => 'video-alt3',
-			'fields'      => array(
-				'videoUrl'     => array(
-					'label'    => 'Video URL',
-					'type'     => 'url',
-					'required' => true,
-					'help'     => 'e.g. https://youtube.com/watch?v=...',
-				),
-				'thumbnailUrl' => array(
-					'label' => 'Thumbnail URL',
-					'type'  => 'url',
-					'help'  => 'URL to the preview image',
-				),
-				'duration'     => array(
-					'label' => 'Duration',
-					'type'  => 'text',
-					'help'  => 'e.g. 5:30 or 1:02:15',
-				),
-				'embedUrl'     => array(
-					'label' => 'Embed URL',
-					'type'  => 'url',
-					'help'  => 'e.g. https://youtube.com/embed/...',
-				),
-			),
+		'employment_type' => array(
+			''           => '— Select —',
+			'FULL_TIME'  => 'Full-time',
+			'PART_TIME'  => 'Part-time',
+			'CONTRACTOR' => 'Contractor',
+			'TEMPORARY'  => 'Temporary',
+			'INTERN'     => 'Intern',
 		),
-		'JobPosting'          => array(
-			'label'       => 'Job Listing',
-			'description' => 'Add job details so they appear in Google for Jobs',
-			'icon'        => 'businessperson',
-			'fields'      => array(
-				'hiringOrg'      => array(
-					'label'            => 'Hiring organization',
-					'type'             => 'text',
-					'required'         => true,
-					'source'           => 'location',
-					'locationResolver' => 'locationName',
-				),
-				'jobLocation'    => array(
-					'label'            => 'Location',
-					'type'             => 'text',
-					'help'             => 'e.g. Berlin, Germany',
-					'source'           => 'location',
-					'locationResolver' => 'formattedAddress',
-				),
-				'isRemote'       => array(
-					'label' => 'Remote position',
-					'type'  => 'checkbox',
-				),
-				'employmentType' => array(
-					'label'   => 'Employment type',
-					'type'    => 'select',
-					'options' => array(
-						''           => '— Select —',
-						'FULL_TIME'  => 'Full-time',
-						'PART_TIME'  => 'Part-time',
-						'CONTRACTOR' => 'Contractor',
-						'TEMPORARY'  => 'Temporary',
-						'INTERN'     => 'Intern',
-					),
-				),
-				'salaryMin'      => array(
-					'label' => 'Salary min',
-					'type'  => 'text',
-					'help'  => 'Lowest salary offered, e.g. 50000',
-				),
-				'salaryMax'      => array(
-					'label' => 'Salary max',
-					'type'  => 'text',
-					'help'  => 'Highest salary offered, e.g. 70000',
-				),
-				'salaryCurrency' => array(
-					'label'   => 'Salary currency',
-					'type'    => 'select',
-					'options' => array(
-						''    => '— Select —',
-						'USD' => 'USD',
-						'EUR' => 'EUR',
-						'GBP' => 'GBP',
-						'CHF' => 'CHF',
-						'CAD' => 'CAD',
-						'AUD' => 'AUD',
-						'JPY' => 'JPY',
-					),
-				),
-				'salaryUnit'     => array(
-					'label'   => 'Salary unit',
-					'type'    => 'select',
-					'options' => array(
-						''      => '— Select —',
-						'HOUR'  => 'Per hour',
-						'DAY'   => 'Per day',
-						'WEEK'  => 'Per week',
-						'MONTH' => 'Per month',
-						'YEAR'  => 'Per year',
-					),
-				),
-				'validThrough'   => array(
-					'label' => 'Valid through',
-					'type'  => 'date',
-					'help'  => 'When the listing expires',
-				),
-			),
+		'salary_unit'     => array(
+			''      => '— Select —',
+			'HOUR'  => 'Per hour',
+			'DAY'   => 'Per day',
+			'WEEK'  => 'Per week',
+			'MONTH' => 'Per month',
+			'YEAR'  => 'Per year',
 		),
-		'Course'              => array(
-			'label'       => 'Course',
-			'description' => 'Add course details for educational or training content',
-			'icon'        => 'welcome-learn-more',
-			'fields'      => array(
-				'providerName'   => array(
-					'label'     => 'Provider name',
-					'type'      => 'text',
-					'help'      => 'e.g. Udemy, Coursera, your school name',
-					'wpDefault' => 'siteName',
-				),
-				'providerUrl'    => array(
-					'label'     => 'Provider URL',
-					'type'      => 'url',
-					'help'      => 'Link to the provider\'s website',
-					'wpDefault' => 'siteUrl',
-				),
-				'coursePrice'    => array(
-					'label' => 'Price',
-					'type'  => 'text',
-					'help'  => 'e.g. 49.99 — use 0 for free courses',
-				),
-				'courseCurrency' => array(
-					'label'   => 'Currency',
-					'type'    => 'select',
-					'options' => array(
-						''    => '— Select —',
-						'USD' => 'USD',
-						'EUR' => 'EUR',
-						'GBP' => 'GBP',
-						'CHF' => 'CHF',
-						'CAD' => 'CAD',
-						'AUD' => 'AUD',
-						'JPY' => 'JPY',
-					),
-				),
-			),
-		),
-		'SoftwareApplication' => array(
-			'label'       => 'Software / App',
-			'description' => 'Add app details, ratings, and pricing for software reviews',
-			'icon'        => 'laptop',
-			'fields'      => array(
-				'applicationCategory' => array(
-					'label'   => 'Category',
-					'type'    => 'select',
-					'options' => array(
-						''                            => '— Select —',
-						'GameApplication'             => 'Game',
-						'BusinessApplication'         => 'Business',
-						'EducationApplication'        => 'Education',
-						'LifestyleApplication'        => 'Lifestyle',
-						'MultimediaApplication'       => 'Multimedia',
-						'UtilitiesApplication'        => 'Utilities',
-						'SocialNetworkingApplication' => 'Social Networking',
-						'TravelApplication'           => 'Travel',
-						'HealthApplication'           => 'Health',
-						'FinanceApplication'          => 'Finance',
-					),
-				),
-				'operatingSystem'     => array(
-					'label' => 'Operating system',
-					'type'  => 'text',
-					'help'  => 'e.g. Windows 10, macOS, Android, iOS',
-				),
-				'appPrice'            => array(
-					'label' => 'Price',
-					'type'  => 'text',
-					'help'  => 'e.g. 9.99 — use 0 for free apps',
-				),
-				'appCurrency'         => array(
-					'label'   => 'Currency',
-					'type'    => 'select',
-					'options' => array(
-						''    => '— Select —',
-						'USD' => 'USD',
-						'EUR' => 'EUR',
-						'GBP' => 'GBP',
-						'CHF' => 'CHF',
-						'CAD' => 'CAD',
-						'AUD' => 'AUD',
-						'JPY' => 'JPY',
-					),
-				),
-				'appRatingValue'      => array(
-					'label' => 'Rating',
-					'type'  => 'text',
-					'help'  => 'Average rating out of 5, e.g. 4.2',
-				),
-				'appReviewCount'      => array(
-					'label' => 'Review count',
-					'type'  => 'text',
-					'help'  => 'Total number of reviews',
-				),
-			),
-		),
-		'LocalBusiness'       => array(
-			'label'       => 'Local Business',
-			'description' => 'Add business address and contact info for multiple locations',
-			'icon'        => 'store',
-			'fields'      => array(
-				'businessName'  => array(
-					'label'            => 'Business name',
-					'type'             => 'text',
-					'required'         => true,
-					'source'           => 'location',
-					'locationResolver' => 'locationName',
-				),
-				'streetAddress' => array(
-					'label'         => 'Street address',
-					'type'          => 'text',
-					'source'        => 'location',
-					'locationField' => 'street',
-				),
-				'city'          => array(
-					'label'         => 'City',
-					'type'          => 'text',
-					'source'        => 'location',
-					'locationField' => 'city',
-				),
-				'postalCode'    => array(
-					'label'         => 'Postal code',
-					'type'          => 'text',
-					'source'        => 'location',
-					'locationField' => 'postal',
-				),
-				'country'       => array(
-					'label'         => 'Country',
-					'type'          => 'text',
-					'help'          => 'Two-letter code, e.g. US, DE, GB',
-					'source'        => 'location',
-					'locationField' => 'country',
-				),
-				'phone'         => array(
-					'label'         => 'Phone',
-					'type'          => 'text',
-					'help'          => 'Include country code, e.g. +1-555-123-4567',
-					'source'        => 'location',
-					'locationField' => 'phone',
-				),
-				'priceRange'    => array(
-					'label'         => 'Price range',
-					'type'          => 'text',
-					'help'          => 'e.g. $, $$, $$$, or 10-50 EUR',
-					'source'        => 'location',
-					'locationField' => 'price_range',
-				),
-			),
-		),
-		'Movie'               => array(
-			'label'       => 'Movie',
-			'description' => 'Add movie details like director, rating, and duration',
-			'icon'        => 'format-video',
-			'fields'      => array(
-				'director'         => array(
-					'label' => 'Director',
-					'type'  => 'text',
-					'help'  => 'Full name of the director',
-				),
-				'dateCreated'      => array(
-					'label' => 'Release date',
-					'type'  => 'date',
-				),
-				'movieDuration'    => array(
-					'label' => 'Duration',
-					'type'  => 'text',
-					'help'  => 'e.g. 2h 30min',
-				),
-				'movieRatingValue' => array(
-					'label' => 'Rating',
-					'type'  => 'text',
-					'help'  => 'Average rating, e.g. 8.5',
-				),
-				'movieReviewCount' => array(
-					'label' => 'Review count',
-					'type'  => 'text',
-					'help'  => 'Total number of reviews',
-				),
-				'contentRating'    => array(
-					'label' => 'Content rating',
-					'type'  => 'text',
-					'help'  => 'e.g. PG-13, R, FSK 12',
-				),
-			),
-		),
-		'Service'             => array(
-			'label'       => 'Service',
-			'description' => 'Add service details for professional or business services',
-			'icon'        => 'admin-tools',
-			'fields'      => array(
-				'serviceType'  => array(
-					'label'     => 'Service type',
-					'type'      => 'text',
-					'help'      => 'e.g. Plumbing, Web Design, Tax Consulting',
-					'wpDefault' => 'postTitle',
-				),
-				'providerName' => array(
-					'label'     => 'Provider name',
-					'type'      => 'text',
-					'help'      => 'Your company or business name',
-					'wpDefault' => 'siteName',
-				),
-				'areaServed'   => array(
-					'label'            => 'Area served',
-					'type'             => 'text',
-					'help'             => 'e.g. Berlin, Germany or Worldwide',
-					'source'           => 'location',
-					'locationResolver' => 'serviceAreasText',
-				),
-				'priceRange'   => array(
-					'label'         => 'Price range',
-					'type'          => 'text',
-					'help'          => 'e.g. $, $$, $$$, or 50-200 EUR/hr',
-					'source'        => 'location',
-					'locationField' => 'price_range',
-				),
-			),
+		'app_category'    => array(
+			''                            => '— Select —',
+			'GameApplication'             => 'Game',
+			'BusinessApplication'         => 'Business',
+			'EducationApplication'        => 'Education',
+			'LifestyleApplication'        => 'Lifestyle',
+			'MultimediaApplication'       => 'Multimedia',
+			'UtilitiesApplication'        => 'Utilities',
+			'SocialNetworkingApplication' => 'Social Networking',
+			'TravelApplication'           => 'Travel',
+			'HealthApplication'           => 'Health',
+			'FinanceApplication'          => 'Finance',
 		),
 	);
 
 	/**
-	 * Whether a schema type slug exists in the catalog.
+	 * Compact schema type definitions.
 	 *
-	 * @param string $type Schema type slug.
-	 * @return bool
+	 * Type tuple: [label, description, icon, fields].
+	 * Field tuple: [label, type, help?, flag_or_source?, option_set?].
+	 * Flags/sources: 'required', 'loc:<resolver>', 'locField:<key>', 'wp:<default>'.
+	 *
+	 * @var array<string, array{0: string, 1: string, 2: string, 3: array<string, array<int, string>>}>
 	 */
+	private const TYPE_SPECS = array(
+		'Product'             => array(
+			'Product',
+			'Add price, availability, and reviews for products you sell or review',
+			'cart',
+			array(
+				'price'        => array( 'Price', 'text', 'e.g. 29.99', 'required' ),
+				'currency'     => array( 'Currency', 'select', '', 'required', 'currency' ),
+				'availability' => array( 'Availability', 'select', '', '', 'availability' ),
+				'brand'        => array( 'Brand', 'text', 'e.g. Apple, Nike, Samsung' ),
+				'sku'          => array( 'SKU', 'text', 'Your unique product identifier' ),
+				'ratingValue'  => array( 'Rating', 'text', 'Average rating, e.g. 4.5' ),
+				'reviewCount'  => array( 'Review count', 'text', 'Total number of reviews' ),
+			),
+		),
+		'Event'               => array(
+			'Event',
+			'Add dates, location, and ticket info for events',
+			'calendar-alt',
+			array(
+				'startDate'          => array( 'Start date/time', 'datetime-local', '', 'required' ),
+				'endDate'            => array( 'End date/time', 'datetime-local' ),
+				'locationName'       => array( 'Location name', 'text', 'e.g. Madison Square Garden', 'loc:locationName' ),
+				'locationAddress'    => array( 'Location address', 'text', 'Full address including city and country', 'loc:formattedAddress' ),
+				'attendanceMode'     => array( 'Attendance', 'select', '', '', 'attendance' ),
+				'virtualLocationUrl' => array( 'Virtual event URL', 'url', 'URL for online attendance — used when Attendance is Online or Mixed' ),
+				'eventStatus'        => array( 'Status', 'select', '', '', 'event_status' ),
+				'offerPrice'         => array( 'Ticket price', 'text', 'e.g. 49.00 — use 0 for free events' ),
+				'offerCurrency'      => array( 'Ticket currency', 'select', '', '', 'opt_currency' ),
+				'offerUrl'           => array( 'Ticket URL', 'url', 'Link to buy tickets' ),
+				'performerName'      => array( 'Performer', 'text', 'e.g. Taylor Swift, The Rolling Stones' ),
+			),
+		),
+		'Recipe'              => array(
+			'Recipe',
+			'Add cooking time, ingredients, and nutrition for recipes',
+			'food',
+			array(
+				'prepTime'       => array( 'Prep time', 'number', 'In minutes' ),
+				'cookTime'       => array( 'Cook time', 'number', 'In minutes' ),
+				'totalTime'      => array( 'Total time', 'number', 'In minutes — leave empty to auto-calculate' ),
+				'recipeYield'    => array( 'Servings', 'text', 'e.g. 4 servings, 12 cookies' ),
+				'recipeCategory' => array( 'Category', 'text', 'e.g. Dessert, Main Course, Appetizer' ),
+				'recipeCuisine'  => array( 'Cuisine', 'text', 'e.g. Italian, Mexican, Japanese' ),
+				'ingredients'    => array( 'Ingredients', 'textarea', 'One ingredient per line, e.g. 200g flour' ),
+				'instructions'   => array( 'Instructions', 'textarea', 'One step per line' ),
+				'calories'       => array( 'Calories', 'text', 'Per serving, e.g. 250' ),
+			),
+		),
+		'VideoObject'         => array(
+			'Video',
+			'Add video details like duration and thumbnail for video content',
+			'video-alt3',
+			array(
+				'videoUrl'     => array( 'Video URL', 'url', 'e.g. https://youtube.com/watch?v=...', 'required' ),
+				'thumbnailUrl' => array( 'Thumbnail URL', 'url', 'URL to the preview image' ),
+				'duration'     => array( 'Duration', 'text', 'e.g. 5:30 or 1:02:15' ),
+				'embedUrl'     => array( 'Embed URL', 'url', 'e.g. https://youtube.com/embed/...' ),
+			),
+		),
+		'JobPosting'          => array(
+			'Job Listing',
+			'Add job details so they appear in Google for Jobs',
+			'businessperson',
+			array(
+				'hiringOrg'      => array( 'Hiring organization', 'text', '', 'required|loc:locationName' ),
+				'jobLocation'    => array( 'Location', 'text', 'e.g. Berlin, Germany', 'loc:formattedAddress' ),
+				'isRemote'       => array( 'Remote position', 'checkbox' ),
+				'employmentType' => array( 'Employment type', 'select', '', '', 'employment_type' ),
+				'salaryMin'      => array( 'Salary min', 'text', 'Lowest salary offered, e.g. 50000' ),
+				'salaryMax'      => array( 'Salary max', 'text', 'Highest salary offered, e.g. 70000' ),
+				'salaryCurrency' => array( 'Salary currency', 'select', '', '', 'opt_currency' ),
+				'salaryUnit'     => array( 'Salary unit', 'select', '', '', 'salary_unit' ),
+				'validThrough'   => array( 'Valid through', 'date', 'When the listing expires' ),
+			),
+		),
+		'Course'              => array(
+			'Course',
+			'Add course details for educational or training content',
+			'welcome-learn-more',
+			array(
+				'providerName'   => array( 'Provider name', 'text', 'e.g. Udemy, Coursera, your school name', 'wp:siteName' ),
+				'providerUrl'    => array( 'Provider URL', 'url', 'Link to the provider\'s website', 'wp:siteUrl' ),
+				'coursePrice'    => array( 'Price', 'text', 'e.g. 49.99 — use 0 for free courses' ),
+				'courseCurrency' => array( 'Currency', 'select', '', '', 'opt_currency' ),
+			),
+		),
+		'SoftwareApplication' => array(
+			'Software / App',
+			'Add app details, ratings, and pricing for software reviews',
+			'laptop',
+			array(
+				'applicationCategory' => array( 'Category', 'select', '', '', 'app_category' ),
+				'operatingSystem'     => array( 'Operating system', 'text', 'e.g. Windows 10, macOS, Android, iOS' ),
+				'appPrice'            => array( 'Price', 'text', 'e.g. 9.99 — use 0 for free apps' ),
+				'appCurrency'         => array( 'Currency', 'select', '', '', 'opt_currency' ),
+				'appRatingValue'      => array( 'Rating', 'text', 'Average rating out of 5, e.g. 4.2' ),
+				'appReviewCount'      => array( 'Review count', 'text', 'Total number of reviews' ),
+			),
+		),
+		'LocalBusiness'       => array(
+			'Local Business',
+			'Add business address and contact info for multiple locations',
+			'store',
+			array(
+				'businessName'  => array( 'Business name', 'text', '', 'required|loc:locationName' ),
+				'streetAddress' => array( 'Street address', 'text', '', 'locField:street' ),
+				'city'          => array( 'City', 'text', '', 'locField:city' ),
+				'postalCode'    => array( 'Postal code', 'text', '', 'locField:postal' ),
+				'country'       => array( 'Country', 'text', 'Two-letter code, e.g. US, DE, GB', 'locField:country' ),
+				'phone'         => array( 'Phone', 'text', 'Include country code, e.g. +1-555-123-4567', 'locField:phone' ),
+				'priceRange'    => array( 'Price range', 'text', 'e.g. $, $$, $$$, or 10-50 EUR', 'locField:price_range' ),
+			),
+		),
+		'Movie'               => array(
+			'Movie',
+			'Add movie details like director, rating, and duration',
+			'format-video',
+			array(
+				'director'         => array( 'Director', 'text', 'Full name of the director' ),
+				'dateCreated'      => array( 'Release date', 'date' ),
+				'movieDuration'    => array( 'Duration', 'text', 'e.g. 2h 30min' ),
+				'movieRatingValue' => array( 'Rating', 'text', 'Average rating, e.g. 8.5' ),
+				'movieReviewCount' => array( 'Review count', 'text', 'Total number of reviews' ),
+				'contentRating'    => array( 'Content rating', 'text', 'e.g. PG-13, R, FSK 12' ),
+			),
+		),
+		'Service'             => array(
+			'Service',
+			'Add service details for professional or business services',
+			'admin-tools',
+			array(
+				'serviceType'  => array( 'Service type', 'text', 'e.g. Plumbing, Web Design, Tax Consulting', 'wp:postTitle' ),
+				'providerName' => array( 'Provider name', 'text', 'Your company or business name', 'wp:siteName' ),
+				'areaServed'   => array( 'Area served', 'text', 'e.g. Berlin, Germany or Worldwide', 'loc:serviceAreasText' ),
+				'priceRange'   => array( 'Price range', 'text', 'e.g. $, $$, $$$, or 50-200 EUR/hr', 'locField:price_range' ),
+			),
+		),
+	);
+
+	/** @var array<string, array<string, mixed>>|null */
+	private static ?array $catalog = null;
+
+	/** @return array<string, array<string, mixed>> */
+	public static function all(): array {
+		if ( null !== self::$catalog ) {
+			return self::$catalog;
+		}
+
+		$catalog = array();
+		foreach ( self::TYPE_SPECS as $slug => $spec ) {
+			$fields = array();
+			foreach ( $spec[3] as $key => $tuple ) {
+				$def = array(
+					'label' => $tuple[0],
+					'type'  => $tuple[1],
+				);
+				if ( '' !== ( $tuple[2] ?? '' ) ) {
+					$def['help'] = $tuple[2];
+				}
+				foreach ( array_filter( explode( '|', $tuple[3] ?? '' ) ) as $flag ) {
+					if ( 'required' === $flag ) {
+						$def['required'] = true;
+					} elseif ( str_starts_with( $flag, 'loc:' ) ) {
+						$def['source']           = 'location';
+						$def['locationResolver'] = substr( $flag, 4 );
+					} elseif ( str_starts_with( $flag, 'locField:' ) ) {
+						$def['source']        = 'location';
+						$def['locationField'] = substr( $flag, 9 );
+					} elseif ( str_starts_with( $flag, 'wp:' ) ) {
+						$def['wpDefault'] = substr( $flag, 3 );
+					}
+				}
+				if ( isset( $tuple[4] ) ) {
+					$def['options'] = self::OPTION_SETS[ $tuple[4] ];
+				}
+				$fields[ $key ] = $def;
+			}
+
+			$catalog[ $slug ] = array(
+				'label'       => $spec[0],
+				'description' => $spec[1],
+				'icon'        => $spec[2],
+				'fields'      => $fields,
+			);
+		}
+
+		self::$catalog = $catalog;
+
+		return $catalog;
+	}
+
 	public static function has( string $type ): bool {
-		return isset( self::TYPES[ $type ] );
+		return isset( self::TYPE_SPECS[ $type ] );
 	}
 
-	/**
-	 * All registered rich schema type slugs.
-	 *
-	 * @return array<int, string>
-	 */
+	/** @return array<int, string> */
 	public static function keys(): array {
-		return array_keys( self::TYPES );
+		return array_keys( self::TYPE_SPECS );
 	}
 
-	/**
-	 * Field definitions for a rich schema type.
-	 *
-	 * @param string $type Schema type slug.
-	 * @return array<string, array<string, mixed>>
-	 */
+	/** @return array<string, array<string, mixed>> */
 	public static function fields( string $type ): array {
-		return self::TYPES[ $type ]['fields'] ?? array();
+		return self::all()[ $type ]['fields'] ?? array();
 	}
 
 	/**
-	 * Normalize schema data to canonical type and field keys.
+	 * Sanitize schema data against canonical catalog types and field keys.
 	 *
-	 * Preserves the configured schema.org casing (for example `FAQPage`,
-	 * `startDate`, `ratingValue`) while still accepting older lowercased keys
-	 * written by previous buggy saves.
-	 *
-	 * @param array<array-key, mixed> $value Raw schema data (keys may be non-string when meta is malformed).
-	 * @return array<string, mixed> Normalized schema data.
+	 * @param array<array-key, mixed> $value Raw schema data.
+	 * @return array<string, mixed>
 	 */
 	public static function normalize_schema_data( array $value ): array {
 		$sanitized = array();
 
-		foreach ( $value as $raw_type_key => $type_data ) {
-			// Guard against non-string keys, e.g. when meta is an empty string
-			// that PHP casts to array( 0 => '' ).
-			if ( ! is_string( $raw_type_key ) ) {
+		foreach ( $value as $type_key => $type_data ) {
+			if ( ! is_string( $type_key ) || ! isset( self::TYPE_SPECS[ $type_key ] ) || ! is_array( $type_data ) ) {
 				continue;
 			}
 
-			$type_key = self::resolve_schema_type_key( $raw_type_key );
-			if ( null === $type_key ) {
-				continue;
-			}
-
-			if ( ! is_array( $type_data ) ) {
-				continue;
-			}
-
+			$fields         = self::TYPE_SPECS[ $type_key ][3];
 			$sanitized_type = array();
-			foreach ( $type_data as $raw_field_key => $field_val ) {
-				if ( ! is_string( $raw_field_key ) ) {
-					continue;
-				}
 
-				$field_key = self::resolve_schema_field_key( $type_key, $raw_field_key );
-				if ( null === $field_key ) {
+			foreach ( $type_data as $field_key => $field_val ) {
+				if ( ! is_string( $field_key ) || ( '_location_id' !== $field_key && ! isset( $fields[ $field_key ] ) ) ) {
 					continue;
 				}
 
 				if ( is_bool( $field_val ) ) {
 					$sanitized_type[ $field_key ] = $field_val;
-				} elseif ( is_array( $field_val ) ) {
-					// Repeater fields (FAQ items).
-					$sanitized_type[ $field_key ] = array_map(
-						static function ( mixed $item ): array {
-							if ( ! is_array( $item ) ) {
-								return array();
-							}
-							return array_map( 'sanitize_text_field', $item );
-						},
-						$field_val
-					);
-				} else {
-					// Use the textarea sanitizer so multi-line fields (e.g. Recipe
-					// ingredients/instructions, one item per line) keep their
-					// newlines; it is harmless for single-line values.
+				} elseif ( is_scalar( $field_val ) || null === $field_val ) {
 					$sanitized_type[ $field_key ] = sanitize_textarea_field( (string) $field_val );
 				}
 			}
@@ -635,56 +328,5 @@ final class Schema_Type_Catalog {
 		}
 
 		return $sanitized;
-	}
-
-	/**
-	 * Resolve a stored schema type key to the configured canonical key.
-	 *
-	 * @param string $type_key Raw stored type key.
-	 * @return string|null Canonical type key when recognized.
-	 */
-	private static function resolve_schema_type_key( string $type_key ): ?string {
-		if ( isset( self::TYPES[ $type_key ] ) ) {
-			return $type_key;
-		}
-
-		$normalized_type_key = sanitize_key( $type_key );
-
-		foreach ( self::keys() as $candidate ) {
-			if ( sanitize_key( $candidate ) === $normalized_type_key ) {
-				return $candidate;
-			}
-		}
-
-		return null;
-	}
-
-	/**
-	 * Resolve a stored schema field key to the configured canonical key.
-	 *
-	 * @param string $type_key  Canonical schema type key.
-	 * @param string $field_key Raw stored field key.
-	 * @return string|null Canonical field key when recognized.
-	 */
-	private static function resolve_schema_field_key( string $type_key, string $field_key ): ?string {
-		if ( '_location_id' === $field_key ) {
-			return $field_key;
-		}
-
-		$fields = self::fields( $type_key );
-
-		if ( isset( $fields[ $field_key ] ) ) {
-			return $field_key;
-		}
-
-		$normalized_field_key = sanitize_key( $field_key );
-
-		foreach ( array_keys( $fields ) as $candidate ) {
-			if ( sanitize_key( $candidate ) === $normalized_field_key ) {
-				return $candidate;
-			}
-		}
-
-		return null;
 	}
 }

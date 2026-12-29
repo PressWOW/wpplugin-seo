@@ -12,10 +12,14 @@ const { renderToStaticMarkup } = require( 'react-dom/server' );
 
 describe( 'PressWOW SEO Details FAQ block extension', () => {
 	let filters;
+	let toggleProps;
+	let menuProps;
 
 	beforeEach( () => {
 		jest.resetModules();
 		filters = {};
+		toggleProps = null;
+		menuProps = null;
 
 		jest.doMock(
 			'@wordpress/hooks',
@@ -30,9 +34,7 @@ describe( 'PressWOW SEO Details FAQ block extension', () => {
 
 		jest.doMock(
 			'@wordpress/compose',
-			() => ( {
-				createHigherOrderComponent: ( fn ) => fn,
-			} ),
+			() => ( { createHigherOrderComponent: ( fn ) => fn } ),
 			{ virtual: true }
 		);
 
@@ -52,48 +54,58 @@ describe( 'PressWOW SEO Details FAQ block extension', () => {
 		jest.doMock(
 			'@wordpress/components',
 			() => ( {
-				PanelBody: ( { title, children } ) => (
-					<section data-panel={ title }>{ children }</section>
+				PanelBody: ( { children } ) => (
+					<section data-panel="faq">{ children }</section>
 				),
-				ToggleControl: ( { label, checked } ) => (
-					<div data-control="toggle">
-						<input type="checkbox" defaultChecked={ checked } />
-						<span>{ label }</span>
-					</div>
-				),
+				ToggleControl: ( props ) => {
+					toggleProps = props;
+					return (
+						<input
+							type="checkbox"
+							data-control="faq-toggle"
+							defaultChecked={ props.checked }
+						/>
+					);
+				},
 				ToolbarGroup: ( { children } ) => <div>{ children }</div>,
-				ToolbarDropdownMenu: ( { label, text } ) => (
-					<button type="button" aria-label={ label }>
-						{ text }
-					</button>
-				),
+				ToolbarDropdownMenu: ( props ) => {
+					menuProps = props;
+					return (
+						<button
+							type="button"
+							data-control="decorator-menu"
+							data-options={ props.controls.length }
+						>
+							{ props.text }
+						</button>
+					);
+				},
 			} ),
 			{ virtual: true }
 		);
 
-		jest.doMock(
-			'@wordpress/i18n',
-			() => ( {
-				__: ( value ) => value,
-			} ),
-			{ virtual: true }
-		);
+		jest.doMock( '@wordpress/i18n', () => ( { __: ( value ) => value } ), {
+			virtual: true,
+		} );
 
 		require( '../../src/js/details-block/index.js' );
 	} );
 
-	it( 'registers FAQ attributes without replacing core/details edit or save', () => {
-		const hookEntries = filters[ 'blocks.registerBlockType' ] || [];
-		expect( hookEntries ).toHaveLength( 1 );
-
+	it( 'registers FAQ attributes on core/details only without replacing edit or save', () => {
+		const [ hook ] = filters[ 'blocks.registerBlockType' ] || [];
 		const originalEdit = jest.fn();
 		const originalSave = jest.fn();
-		const merged = hookEntries[ 0 ].callback(
+		const paragraphSettings = {
+			attributes: { content: { type: 'string' } },
+		};
+
+		expect( hook.callback( paragraphSettings, 'core/paragraph' ) ).toBe(
+			paragraphSettings
+		);
+
+		const merged = hook.callback(
 			{
-				attributes: {
-					showContent: { type: 'boolean', default: false },
-					summary: { type: 'string' },
-				},
+				attributes: { summary: { type: 'string' } },
 				edit: originalEdit,
 				save: originalSave,
 			},
@@ -112,62 +124,87 @@ describe( 'PressWOW SEO Details FAQ block extension', () => {
 		} );
 	} );
 
-	it( 'wraps core/details BlockEdit cleanly for legacy and modern attribute sets', () => {
-		const blockEditFilters = filters[ 'editor.BlockEdit' ] || [];
-		expect( blockEditFilters ).toHaveLength( 1 );
+	it( 'wraps core/details BlockEdit with controls and passes through other blocks', () => {
+		const [ hook ] = filters[ 'editor.BlockEdit' ] || [];
+		const CoreEdit = ( { name } ) => <div data-core-edit={ name } />;
+		const EnhancedEdit = hook.callback( CoreEdit );
 
-		const CoreDetailsEdit = ( { attributes } ) => (
-			<details
-				className={ attributes.className || 'wp-block-details' }
-				data-core-edit="preserved"
-			>
-				<summary>{ attributes.summary || '' }</summary>
-			</details>
-		);
-
-		const EnhancedEdit = blockEditFilters[ 0 ].callback( CoreDetailsEdit );
-
-		const html = renderToStaticMarkup(
+		const setAttributes = jest.fn();
+		const detailsHtml = renderToStaticMarkup(
 			<EnhancedEdit
 				name="core/details"
 				attributes={ {
-					pwseoIsFaqQuestion: true,
+					pwseoIsFaqQuestion: false,
 					pwseoSummaryDecorator: 'h2',
-					className: 'pwseo-summary-decorator--h2',
-					summary: 'Legacy FAQ Question',
 				} }
+				setAttributes={ setAttributes }
+			/>
+		);
+		expect( detailsHtml ).toContain( 'data-core-edit="core/details"' );
+		expect( detailsHtml ).toContain( 'data-testid="inspector-controls"' );
+		expect( detailsHtml ).toContain( 'data-control="faq-toggle"' );
+		expect( detailsHtml ).toContain( 'data-control="decorator-menu"' );
+		expect( detailsHtml ).toContain( 'data-options="4"' );
+		expect( detailsHtml ).toContain( '>H2</button>' );
+
+		toggleProps.onChange( true );
+		menuProps.controls.find( ( c ) => c.title === 'H3' ).onClick();
+		expect( setAttributes ).toHaveBeenCalledWith( {
+			pwseoIsFaqQuestion: true,
+		} );
+		expect( setAttributes ).toHaveBeenCalledWith( {
+			pwseoSummaryDecorator: 'h3',
+		} );
+
+		const paragraphHtml = renderToStaticMarkup(
+			<EnhancedEdit
+				name="core/paragraph"
+				attributes={ {} }
 				setAttributes={ jest.fn() }
 			/>
 		);
-
-		expect( html ).toContain( 'data-core-edit="preserved"' );
-		expect( html ).toContain( 'pwseo-summary-decorator--h2' );
-		expect( html ).toContain( 'Use as FAQ question' );
-		expect( html ).toContain( 'Summary heading level' );
-		expect( html ).toContain( 'H2' );
+		expect( paragraphHtml ).toBe(
+			'<div data-core-edit="core/paragraph"></div>'
+		);
 	} );
 
-	it( 'adds summary decorator class only on editor wrapper via BlockListBlock', () => {
-		const listFilters = filters[ 'editor.BlockListBlock' ] || [];
-		expect( listFilters ).toHaveLength( 1 );
-
-		const CoreBlockListBlock = ( { className } ) => (
+	it( 'adds decorator class on BlockListBlock only for active core/details decorators', () => {
+		const [ hook ] = filters[ 'editor.BlockListBlock' ] || [];
+		const CoreList = ( { className } ) => (
 			<div data-wrapper-class={ className } />
 		);
+		const EnhancedList = hook.callback( CoreList );
 
-		const EnhancedListBlock =
-			listFilters[ 0 ].callback( CoreBlockListBlock );
-
-		const html = renderToStaticMarkup(
-			<EnhancedListBlock
-				name="core/details"
-				className="wp-block"
-				attributes={ { pwseoSummaryDecorator: 'h3' } }
-			/>
-		);
-
-		expect( html ).toContain(
+		expect(
+			renderToStaticMarkup(
+				<EnhancedList
+					name="core/details"
+					className="wp-block"
+					attributes={ { pwseoSummaryDecorator: 'h3' } }
+				/>
+			)
+		).toContain(
 			'data-wrapper-class="wp-block pwseo-summary-decorator--h3"'
 		);
+
+		expect(
+			renderToStaticMarkup(
+				<EnhancedList
+					name="core/details"
+					className="wp-block"
+					attributes={ { pwseoSummaryDecorator: 'none' } }
+				/>
+			)
+		).toContain( 'data-wrapper-class="wp-block"' );
+
+		expect(
+			renderToStaticMarkup(
+				<EnhancedList
+					name="core/paragraph"
+					className="wp-block"
+					attributes={ { pwseoSummaryDecorator: 'h3' } }
+				/>
+			)
+		).toContain( 'data-wrapper-class="wp-block"' );
 	} );
 } );

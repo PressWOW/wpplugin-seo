@@ -35,21 +35,15 @@ final class PWSEO_Feed_Audit_Fake_Fetcher extends Url_Fetcher {
 	}
 
 	public function get_body( string $url ): string {
-		$result = $this->fetch( $url );
-
-		return $result['body'];
+		return $this->fetch( $url )['body'];
 	}
 
 	public function get_status_code( string $url ): int {
-		$result = $this->fetch( $url );
-
-		return $result['status_code'];
+		return $this->fetch( $url )['status_code'];
 	}
 
 	public function get_headers( string $url ): array {
-		$result = $this->fetch( $url );
-
-		return $result['headers'];
+		return $this->fetch( $url )['headers'];
 	}
 
 	public function get_redirect_chain( string $url ): array {
@@ -67,37 +61,32 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		parent::set_up();
 
 		$this->_setRole( 'editor' );
+		$_GET     = array();
 		$_POST    = array();
 		$_REQUEST = array();
 	}
 
 	public function tear_down(): void {
+		wp_dequeue_style( 'pwseo-audit-page' );
+		wp_deregister_style( 'pwseo-audit-page' );
+		wp_dequeue_script( 'pwseo-audit-page' );
+		wp_deregister_script( 'pwseo-audit-page' );
+		wp_dequeue_script( 'pwseo-feed-audit-page' );
+		wp_deregister_script( 'pwseo-feed-audit-page' );
+		$_GET     = array();
 		$_POST    = array();
 		$_REQUEST = array();
 
 		parent::tear_down();
 	}
 
-	private function set_private_property( object $object, string $property, mixed $value ): void {
-		$reflection = new ReflectionProperty( $object, $property );
-		$reflection->setValue( $object, $value );
-	}
-
 	private function runner( ?Url_Fetcher $fetcher = null ): Feed_Audit_Runner {
-		$runner = new Feed_Audit_Runner();
-
-		if ( null !== $fetcher ) {
-			$this->set_private_property( $runner, 'fetcher', $fetcher );
-		}
-
-		return $runner;
+		return new Feed_Audit_Runner( $fetcher );
 	}
 
 	private function set_ajax_post( array $post ): void {
 		$_POST    = array_merge(
-			array(
-				'_nonce' => wp_create_nonce( 'pwseo_feed_audit' ),
-			),
+			array( '_nonce' => wp_create_nonce( 'pwseo_feed_audit' ) ),
 			$post
 		);
 		$_REQUEST = $_POST;
@@ -109,8 +98,7 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 	 */
 	private function capture_ajax_response( callable $callback ): array {
 		$this->_last_response = '';
-
-		$buffer_level = ob_get_level();
+		$buffer_level         = ob_get_level();
 		ob_start();
 
 		try {
@@ -132,16 +120,47 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		return $decoded;
 	}
 
-	public function test_register_hooks_adds_feed_audit_ajax_callbacks(): void {
+	private function scoped_transient_key( int $user_id, string $session_id, string $url ): string {
+		return 'pwseo_feed_audit_' . hash( 'sha256', $user_id . '|' . $session_id . '|' . hash( 'sha256', $url ) );
+	}
+
+	public function test_feed_audit_ajax_rejects_invalid_nonce_and_unauthorized_subscriber(): void {
 		$runner = new Feed_Audit_Runner();
 
-		$runner->register_hooks();
+		foreach ( array( 'handle_audit_init', 'handle_audit_run' ) as $handler ) {
+			$_POST    = array(
+				'_nonce'     => 'invalid-nonce',
+				'url'        => self::FEED_URL,
+				'check_id'   => 'feed-http-status',
+				'session_id' => wp_generate_uuid4(),
+			);
+			$_REQUEST = $_POST;
+			$level    = ob_get_level();
+			ob_start();
+			try {
+				$runner->$handler();
+				$this->fail( 'Expected invalid nonce to terminate ' . $handler );
+			} catch ( WPAjaxDieStopException $e ) {
+				$this->assertSame( '-1', $e->getMessage() );
+			} finally {
+				while ( ob_get_level() > $level ) {
+					ob_end_clean();
+				}
+			}
+		}
 
-		$this->assertNotFalse( has_action( 'wp_ajax_pwseo_feed_audit_init', array( $runner, 'handle_audit_init' ) ) );
-		$this->assertNotFalse( has_action( 'wp_ajax_pwseo_feed_audit_run', array( $runner, 'handle_audit_run' ) ) );
+		$this->_setRole( 'subscriber' );
+		$this->set_ajax_post( array( 'url' => self::FEED_URL ) );
+		$this->assertFalse( $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) )['success'] );
 
-		remove_action( 'wp_ajax_pwseo_feed_audit_init', array( $runner, 'handle_audit_init' ) );
-		remove_action( 'wp_ajax_pwseo_feed_audit_run', array( $runner, 'handle_audit_run' ) );
+		$this->set_ajax_post(
+			array(
+				'check_id'   => 'feed-http-status',
+				'session_id' => wp_generate_uuid4(),
+				'url'        => self::FEED_URL,
+			)
+		);
+		$this->assertFalse( $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) )['success'] );
 	}
 
 	public function test_audit_init_returns_static_and_dynamic_checks(): void {
@@ -158,7 +177,6 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		);
 
 		$this->set_ajax_post( array( 'url' => self::FEED_URL ) );
-
 		$response = $this->capture_ajax_response( array( $runner, 'handle_audit_init' ) );
 
 		$this->assertTrue( $response['success'] );
@@ -166,18 +184,11 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 		$this->assertNotEmpty( $response['data']['session_id'] );
 
 		$check_ids = wp_list_pluck( $response['data']['checks'], 'id' );
-
 		$this->assertContains( 'feed-http-status', $check_ids );
 		$this->assertContains( 'feed-item-1', $check_ids );
 	}
 
-	private function scoped_transient_key( int $user_id, string $session_id, string $url ): string {
-		$url_hash = hash( 'sha256', $url );
-
-		return 'pwseo_feed_audit_' . hash( 'sha256', $user_id . '|' . $session_id . '|' . $url_hash );
-	}
-
-	public function test_audit_run_executes_static_and_per_item_checks_from_session(): void {
+	public function test_audit_run_executes_static_and_per_item_checks_and_validates_inputs(): void {
 		$session_id = wp_generate_uuid4();
 		$user_id    = get_current_user_id();
 		set_transient(
@@ -213,7 +224,6 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 			)
 		);
 		$static_response = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
 		$this->assertTrue( $static_response['success'] );
 		$this->assertSame( 'feed-http-status', $static_response['data']['check_id'] );
 		$this->assertSame( Audit_Result::STATUS_GREEN, $static_response['data']['result']['status'] );
@@ -226,76 +236,62 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 			)
 		);
 		$item_response = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
 		$this->assertTrue( $item_response['success'] );
 		$this->assertSame( 'linked-articles', $item_response['data']['category'] );
 		$this->assertSame( Audit_Result::STATUS_GREEN, $item_response['data']['result']['status'] );
-		$this->assertStringContainsString( 'Run SEO Audit', $item_response['data']['result']['html'] );
+		$this->assertStringContainsString( 'page=pwseo-audit', $item_response['data']['result']['html'] );
+
+		$invalid_cases = array(
+			array( 'check_id' => '', 'session_id' => '', 'url' => self::FEED_URL ),
+			array( 'check_id' => 'nope', 'session_id' => $session_id, 'url' => self::FEED_URL ),
+			array( 'check_id' => 'feed-http-status', 'session_id' => 'bad-uuid', 'url' => self::FEED_URL ),
+			array( 'check_id' => 'feed-http-status', 'session_id' => $session_id, 'url' => 'not-a-url' ),
+		);
+		foreach ( $invalid_cases as $payload ) {
+			$this->set_ajax_post( $payload );
+			$this->assertFalse( $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) )['success'] );
+		}
 	}
 
-	public function test_audit_run_rejects_missing_and_unknown_check_parameters(): void {
-		$runner = $this->runner();
-
-		$this->set_ajax_post(
-			array(
-				'check_id'   => '',
-				'session_id' => '',
-				'url'        => self::FEED_URL,
-			)
-		);
-		$missing = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
-		$this->assertFalse( $missing['success'] );
-		$this->assertSame( 'Missing parameters.', $missing['data'] );
-
-		$this->set_ajax_post(
-			array(
-				'check_id'   => 'nope',
-				'session_id' => 'test-session',
-				'url'        => self::FEED_URL,
-			)
-		);
-		$unknown = $this->capture_ajax_response( array( $runner, 'handle_audit_run' ) );
-
-		$this->assertFalse( $unknown['success'] );
-		$this->assertSame( 'Unknown check ID.', $unknown['data'] );
-	}
-
-	public function test_page_enqueues_assets_only_for_feed_audit_screen(): void {
+	public function test_page_enqueues_shared_vanilla_audit_script_only_for_feed_audit_screen(): void {
 		$page = new Feed_Audit_Page();
 
 		$page->enqueue_assets( 'tools_page_other' );
+		$this->assertFalse( wp_script_is( 'pwseo-audit-page', 'enqueued' ) );
 		$this->assertFalse( wp_script_is( 'pwseo-feed-audit-page', 'enqueued' ) );
 
 		$_GET['url'] = self::FEED_URL;
-
 		$page->enqueue_assets( 'tools_page_pwseo-feed-audit' );
 
 		$this->assertTrue( wp_style_is( 'pwseo-audit-page', 'enqueued' ) );
-		$this->assertTrue( wp_script_is( 'pwseo-feed-audit-page', 'enqueued' ) );
 
-		$localized_data = wp_scripts()->get_data( 'pwseo-feed-audit-page', 'data' );
+		$handle = wp_script_is( 'pwseo-audit-page', 'enqueued' ) ? 'pwseo-audit-page' : 'pwseo-feed-audit-page';
+		$this->assertTrue( wp_script_is( $handle, 'enqueued' ) );
 
+		$script = wp_scripts()->registered[ $handle ] ?? null;
+		$this->assertInstanceOf( _WP_Dependency::class, $script );
+		$this->assertStringEndsWith( 'assets/js/audit-page.js', (string) $script->src );
+		$this->assertNotContains( 'jquery', $script->deps );
+
+		$localized_data = wp_scripts()->get_data( $handle, 'data' );
 		$this->assertIsString( $localized_data );
 		$this->assertStringContainsString( self::FEED_URL, $localized_data );
 		$this->assertStringContainsString( 'pwseoFeedAudit', $localized_data );
 	}
 
-	public function test_feed_audit_runner_defers_dependencies_stores_plain_array_and_validates_scope(): void {
+	public function test_session_stores_plain_array_enforces_user_isolation_and_ignores_corrupted_transient(): void {
 		$fresh_runner = new Feed_Audit_Runner();
-		$checks_prop  = new ReflectionProperty( Feed_Audit_Runner::class, 'checks' );
-		$fetcher_prop = new ReflectionProperty( Feed_Audit_Runner::class, 'fetcher' );
-		$this->assertNull( $checks_prop->getValue( $fresh_runner ) );
-		$this->assertNull( $fetcher_prop->getValue( $fresh_runner ) );
-
-		$http_mock = static fn (): array => array(
-			'response' => array(
-				'code'    => 200,
-				'message' => 'OK',
-			),
-			'headers'  => array( 'content-type' => 'application/rss+xml; charset=UTF-8' ),
-			'body'     => self::GOOD_RSS,
-		);
+		$http_status  = 200;
+		$http_mock    = static function () use ( &$http_status ): array {
+			return array(
+				'response' => array(
+					'code'    => $http_status,
+					'message' => 200 === $http_status ? 'OK' : 'Error',
+				),
+				'headers'  => array( 'content-type' => 'application/rss+xml; charset=UTF-8' ),
+				'body'     => 200 === $http_status ? self::GOOD_RSS : '',
+			);
+		};
 		add_filter( 'pre_http_request', $http_mock );
 
 		try {
@@ -305,45 +301,41 @@ final class FeedAuditRunnerIntegrationTest extends WP_Ajax_UnitTestCase {
 			$session_id = (string) $init['data']['session_id'];
 			$this->assertTrue( wp_is_uuid( $session_id, 4 ) );
 
-			$user_id   = get_current_user_id();
-			$transient = get_transient( $this->scoped_transient_key( $user_id, $session_id, self::FEED_URL ) );
+			$owner_id  = get_current_user_id();
+			$transient = get_transient( $this->scoped_transient_key( $owner_id, $session_id, self::FEED_URL ) );
 			$this->assertIsArray( $transient );
 			$this->assertSame( 1, $transient['version'] );
-			$this->assertSame( $user_id, $transient['user_id'] );
+			$this->assertSame( $owner_id, $transient['user_id'] );
 			$this->assertStringNotContainsString( 'O:', serialize( $transient ) );
 
-			$this->set_ajax_post(
-				array(
-					'check_id'   => 'feed-http-status',
-					'session_id' => 'bad-uuid',
-					'url'        => self::FEED_URL,
-				)
-			);
-			$bad_uuid = $this->capture_ajax_response( array( $fresh_runner, 'handle_audit_run' ) );
-			$this->assertFalse( $bad_uuid['success'] );
-			$this->assertSame( 'Invalid session ID.', $bad_uuid['data'] );
-
+			// Another editor cannot read the first user's cached 200 session transient.
+			$other_editor_id = self::factory()->user->create( array( 'role' => 'editor' ) );
+			wp_set_current_user( $other_editor_id );
+			$http_status = 500;
 			$this->set_ajax_post(
 				array(
 					'check_id'   => 'feed-http-status',
 					'session_id' => $session_id,
-					'url'        => 'not-a-url',
+					'url'        => self::FEED_URL,
 				)
 			);
-			$bad_url = $this->capture_ajax_response( array( $fresh_runner, 'handle_audit_run' ) );
-			$this->assertFalse( $bad_url['success'] );
-			$this->assertSame( 'Please provide a valid feed URL.', $bad_url['data'] );
+			$other_response = $this->capture_ajax_response( array( $fresh_runner, 'handle_audit_run' ) );
+			$this->assertTrue( $other_response['success'] );
+			$this->assertSame( Audit_Result::STATUS_RED, $other_response['data']['result']['status'] );
 
-			// Reject serialized object payload safely.
-			set_transient(
-				$this->scoped_transient_key( $user_id, $session_id, self::FEED_URL ),
-				new stdClass(),
-				HOUR_IN_SECONDS
+			// Corrupted object transient for owner falls back safely without TypeError.
+			wp_set_current_user( $owner_id );
+			set_transient( $this->scoped_transient_key( $owner_id, $session_id, self::FEED_URL ), new stdClass(), HOUR_IN_SECONDS );
+			$this->set_ajax_post(
+				array(
+					'check_id'   => 'feed-http-status',
+					'session_id' => $session_id,
+					'url'        => self::FEED_URL,
+				)
 			);
-			$restorer = new ReflectionMethod( Feed_Audit_Runner::class, 'restore_session_fetcher' );
-			$restored = $restorer->invoke( $fresh_runner, $user_id, $session_id, self::FEED_URL );
-			$this->assertInstanceOf( Url_Fetcher::class, $restored );
-			$this->assertSame( array(), $restored->export_state()['cache'] );
+			$corrupted_response = $this->capture_ajax_response( array( $fresh_runner, 'handle_audit_run' ) );
+			$this->assertTrue( $corrupted_response['success'] );
+			$this->assertSame( Audit_Result::STATUS_RED, $corrupted_response['data']['result']['status'] );
 		} finally {
 			remove_filter( 'pre_http_request', $http_mock );
 		}

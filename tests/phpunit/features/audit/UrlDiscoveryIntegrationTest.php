@@ -54,7 +54,7 @@ final class UrlDiscoveryIntegrationTest extends WP_UnitTestCase {
 				'post_title'  => 'About',
 			)
 		);
-		self::factory()->post->create(
+		$child_page = self::factory()->post->create(
 			array(
 				'post_type'   => 'page',
 				'post_status' => 'publish',
@@ -67,19 +67,18 @@ final class UrlDiscoveryIntegrationTest extends WP_UnitTestCase {
 		update_option( 'page_on_front', $front_page );
 		update_option( 'page_for_posts', $blog_page );
 
-		$urls   = ( new Url_Discovery() )->get_urls();
-		$labels = wp_list_pluck( $urls, 'label' );
-		$types  = wp_list_pluck( $urls, 'type', 'label' );
+		$urls       = ( new Url_Discovery() )->get_urls();
+		$by_url     = wp_list_pluck( $urls, 'type', 'url' );
+		$home_url   = home_url( '/' );
+		$about_url  = (string) get_permalink( $about_page );
+		$blog_url   = (string) get_permalink( $blog_page );
+		$books_url  = (string) get_post_type_archive_link( 'pwseo_book' );
+		$child_url  = (string) get_permalink( $child_page );
 
-		$this->assertContains( 'Homepage', $labels );
-		$this->assertContains( 'About', $labels );
-		$this->assertContains( 'Blog Page', $labels );
-		$this->assertContains( 'Books Archive', $labels );
-		$this->assertNotContains( 'Front', $labels );
-		$this->assertNotContains( 'Child Page', $labels );
-		$this->assertSame( 'homepage', $types['Homepage'] );
-		$this->assertSame( 'page', $types['About'] );
-		$this->assertSame( 'standard', $types['Blog Page'] );
-		$this->assertSame( 'archive', $types['Books Archive'] );
+		$this->assertSame( 'homepage', $by_url[ $home_url ] ?? null );
+		$this->assertSame( 'page', $by_url[ $about_url ] ?? null );
+		$this->assertSame( 'standard', $by_url[ $blog_url ] ?? null );
+		$this->assertSame( 'archive', $by_url[ $books_url ] ?? null );
+		$this->assertArrayNotHasKey( $child_url, $by_url );
 	}
 }

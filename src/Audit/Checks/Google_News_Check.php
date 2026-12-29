@@ -11,399 +11,161 @@ namespace PressWOW\SEO\Audit\Checks;
 
 use PressWOW\SEO\Audit\Audit_Result;
 use PressWOW\SEO\Audit\Meta_Extractor;
+use PressWOW\SEO\Audit\Schema_Graph_Resolver;
 use PressWOW\SEO\Audit\Url_Fetcher;
-use PressWOW\SEO\Contracts\Audit_Check_Interface;
 
 /**
  * Evaluates Article schema, dates, bylines, and publisher transparency for Google News.
  */
-final class Google_News_Check implements Audit_Check_Interface {
+final class Google_News_Check extends Abstract_Audit_Check {
+
+	use Multi_Rule_Check_Trait;
 
 	public const RULE_ARTICLE_SCHEMA = 'google-news-article-schema';
 	public const RULE_DATES          = 'google-news-dates';
 	public const RULE_BYLINE         = 'google-news-byline';
 	public const RULE_PUBLISHER      = 'google-news-publisher';
 
-	private const RULES = array(
-		self::RULE_ARTICLE_SCHEMA,
-		self::RULE_DATES,
-		self::RULE_BYLINE,
-		self::RULE_PUBLISHER,
-	);
+	private const POLICY_URL = 'https://support.google.com/news/publisher-center/answer/6204050?hl=en-CA';
 
-	/**
-	 * Constructor.
-	 *
-	 * @param string $rule_id Google News check rule identifier.
-	 * @throws \InvalidArgumentException When an unknown rule ID is passed.
-	 */
-	public function __construct(
-		private readonly string $rule_id,
-	) {
-		if ( ! in_array( $rule_id, self::RULES, true ) ) {
-			throw new \InvalidArgumentException( sprintf( 'Unknown Google News check rule: %s', esc_html( $rule_id ) ) );
-		}
-	}
-
-	/**
-	 * Return all Google News check instances in registration order.
-	 *
-	 * @return array<int, self>
-	 */
-	public static function all(): array {
-		return array_map(
-			static fn( string $rule_id ): self => new self( $rule_id ),
-			self::RULES
+	protected static function rule_definitions(): array {
+		return array(
+			self::RULE_ARTICLE_SCHEMA => array( __( 'Article Schema', 'presswow-seo' ), __( 'Checks for Article, NewsArticle, or BlogPosting structured data.', 'presswow-seo' ) ),
+			self::RULE_DATES          => array( __( 'Clear Article Dates', 'presswow-seo' ), __( 'Checks for publication or modification date signals.', 'presswow-seo' ) ),
+			self::RULE_BYLINE         => array( __( 'Clear Byline', 'presswow-seo' ), __( 'Checks for author or byline signals.', 'presswow-seo' ) ),
+			self::RULE_PUBLISHER      => array( __( 'Publisher Transparency', 'presswow-seo' ), __( 'Checks for publisher, organization, about, or contact signals.', 'presswow-seo' ) ),
 		);
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
-	public function get_id(): string {
-		return $this->rule_id;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 */
 	public function get_category(): string {
 		return 'google-news';
 	}
 
-	/**
-	 * {@inheritDoc}
-	 */
-	public function get_name(): string {
-		return match ( $this->rule_id ) {
-			self::RULE_ARTICLE_SCHEMA => __( 'Article Schema', 'presswow-seo' ),
-			self::RULE_DATES          => __( 'Clear Article Dates', 'presswow-seo' ),
-			self::RULE_BYLINE         => __( 'Clear Byline', 'presswow-seo' ),
-			self::RULE_PUBLISHER      => __( 'Publisher Transparency', 'presswow-seo' ),
-			default                   => '',
-		};
-	}
-
-	/**
-	 * {@inheritDoc}
-	 */
-	public function get_description(): string {
-		return match ( $this->rule_id ) {
-			self::RULE_ARTICLE_SCHEMA => __( 'Checks for Article, NewsArticle, or BlogPosting structured data.', 'presswow-seo' ),
-			self::RULE_DATES          => __( 'Checks for publication or modification date signals.', 'presswow-seo' ),
-			self::RULE_BYLINE         => __( 'Checks for author or byline signals.', 'presswow-seo' ),
-			self::RULE_PUBLISHER      => __( 'Checks for publisher, organization, about, or contact signals.', 'presswow-seo' ),
-			default                   => '',
-		};
-	}
-
-	/**
-	 * {@inheritDoc}
-	 */
-	public function run( Url_Fetcher $fetcher, string $url ): Audit_Result {
+	protected function run_rule( string $rule_id, Url_Fetcher $fetcher, string $url ): Audit_Result {
 		$body = $fetcher->get_body( $url );
 		if ( '' === $body ) {
-			return $this->fetch_failed();
+			return $this->fetch_failed( __( 'Could not fetch the page for this Google News readiness check.', 'presswow-seo' ) );
 		}
+		$json_ld = ( new Meta_Extractor( $body, $url ) )->get_json_ld();
+		$schema  = $this->find_schema( $json_ld, array( 'NewsArticle', 'Article', 'BlogPosting' ) );
 
-		return match ( $this->rule_id ) {
-			self::RULE_ARTICLE_SCHEMA => $this->run_article_schema( $body, $url ),
-			self::RULE_DATES          => $this->run_dates( $body, $url ),
-			self::RULE_BYLINE         => $this->run_byline( $body, $url ),
-			self::RULE_PUBLISHER      => $this->run_publisher( $body, $url ),
-			default                   => throw new \InvalidArgumentException( sprintf( 'Unknown Google News check rule: %s', esc_html( $this->rule_id ) ) ),
+		return match ( $rule_id ) {
+			self::RULE_ARTICLE_SCHEMA => $this->run_article_schema( $schema ),
+			self::RULE_DATES          => $this->run_dates( $body, $schema ),
+			self::RULE_BYLINE         => $this->run_byline( $body, $schema ),
+			self::RULE_PUBLISHER      => $this->run_publisher( $body, $json_ld, $schema ),
+			default                   => throw new \InvalidArgumentException( sprintf( 'Unknown Google News check rule: %s', esc_html( $rule_id ) ) ),
 		};
 	}
 
-	/**
-	 * Check for Article, NewsArticle, or BlogPosting structured data.
-	 *
-	 * @param string $body Response HTML.
-	 * @param string $url  Audited URL.
-	 * @return Audit_Result
-	 */
-	private function run_article_schema( string $body, string $url ): Audit_Result {
-		$schema = $this->find_article_schema( ( new Meta_Extractor( $body, $url ) )->get_json_ld() );
+	/** @param array<string, mixed>|null $schema Article schema node. */
+	private function run_article_schema( ?array $schema ): Audit_Result {
 		if ( null !== $schema ) {
-			$type     = $schema['@type'] ?? 'Article';
-			$type     = is_array( $type ) ? implode( ', ', array_map( 'strval', $type ) ) : (string) $type;
+			$type     = Schema_Graph_Resolver::flatten_type( $schema['@type'] ?? 'Article' );
 			$headline = (string) ( $schema['headline'] ?? '' );
-			$found    = sprintf(
-				/* translators: 1: schema type, 2: headline */
-				esc_html__( 'Found %1$s JSON-LD%2$s.', 'presswow-seo' ),
-				'<code>' . esc_html( $type ) . '</code>',
-				'' !== $headline ? ': <code>' . esc_html( $headline ) . '</code>' : ''
-			);
-
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'Article' ) . $found ) ) );
+			/* translators: 1: schema type, 2: headline */
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'Article', sprintf( esc_html__( 'Found %1$s JSON-LD%2$s.', 'presswow-seo' ), $this->code( $type ), '' !== $headline ? ': ' . $this->code( $headline ) : '' ) );
 		}
-
-		return new Audit_Result(
-			Audit_Result::STATUS_YELLOW,
-			$this->detail_list(
-				array(
-					$this->badge( 'yellow', 'Article' ) . esc_html__( 'No Article, NewsArticle, or BlogPosting JSON-LD found.', 'presswow-seo' ) . $this->recommendation(
-						__( 'Add Article or NewsArticle JSON-LD with headline, image, datePublished, dateModified, author, and publisher when available.', 'presswow-seo' ),
-						'<script type="application/ld+json">' . "\n" . '{"@context":"https://schema.org","@type":"NewsArticle","headline":"Example headline","datePublished":"2026-05-18T09:00:00Z","author":{"@type":"Person","name":"Jane Doe"},"image":["https://example.com/image.jpg"]}' . "\n" . '</script>',
-						'https://developers.google.com/search/docs/appearance/structured-data/article'
-					),
-				)
-			)
-		);
+		return $this->single_result( Audit_Result::STATUS_YELLOW, 'Article', esc_html__( 'No Article, NewsArticle, or BlogPosting JSON-LD found.', 'presswow-seo' ) . $this->recommendation( __( 'Add Article or NewsArticle JSON-LD with headline, image, datePublished, dateModified, author, and publisher when available.', 'presswow-seo' ), "<script type=\"application/ld+json\">\n{\"@context\":\"https://schema.org\",\"@type\":\"NewsArticle\",\"headline\":\"Example headline\",\"datePublished\":\"2026-05-18T09:00:00Z\",\"author\":{\"@type\":\"Person\",\"name\":\"Jane Doe\"},\"image\":[\"https://example.com/image.jpg\"]}\n</script>", 'https://developers.google.com/search/docs/appearance/structured-data/article' ) );
 	}
 
-	/**
-	 * Check for publication or modification date signals.
-	 *
-	 * @param string $body Response HTML.
-	 * @param string $url  Audited URL.
-	 * @return Audit_Result
-	 */
-	private function run_dates( string $body, string $url ): Audit_Result {
-		$schema = $this->find_article_schema( ( new Meta_Extractor( $body, $url ) )->get_json_ld() );
-		$found  = array();
-
-		if ( null !== $schema && ! empty( $schema['datePublished'] ) ) {
-			$found[] = $this->badge( 'green', 'datePublished' ) . '<code>' . esc_html( (string) $schema['datePublished'] ) . '</code>';
-		}
-
-		if ( null !== $schema && ! empty( $schema['dateModified'] ) ) {
-			$found[] = $this->badge( 'green', 'dateModified' ) . '<code>' . esc_html( (string) $schema['dateModified'] ) . '</code>';
-		}
-
-		if ( preg_match( '/<meta\s+[^>]*(?:property|name)=["\']article:published_time["\'][^>]*content=["\']([^"\']+)["\']/i', $body, $matches )
-			|| preg_match( '/<meta\s+[^>]*content=["\']([^"\']+)["\'][^>]*(?:property|name)=["\']article:published_time["\']/i', $body, $matches )
-		) {
-			$found[] = $this->badge( 'green', 'article:published_time' ) . '<code>' . esc_html( $matches[1] ) . '</code>';
-		}
-
-		if ( preg_match( '/<time\s+[^>]*datetime=["\']([^"\']+)["\']/i', $body, $matches ) ) {
-			$found[] = $this->badge( 'green', 'time' ) . '<code>' . esc_html( $matches[1] ) . '</code>';
-		}
-
-		if ( ! empty( $found ) ) {
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( $found ) );
-		}
-
-		return new Audit_Result(
-			Audit_Result::STATUS_RED,
-			$this->detail_list(
-				array(
-					$this->badge( 'red', 'dates' ) . esc_html__( 'No clear article date signal found.', 'presswow-seo' ) . $this->recommendation(
-						__( 'Show a visible publication date and add machine-readable datePublished/dateModified in Article JSON-LD.', 'presswow-seo' ),
-						'<time datetime="2026-05-18T09:00:00Z">May 18, 2026</time>' . "\n" . '"datePublished": "2026-05-18T09:00:00Z"',
-						'https://support.google.com/news/publisher-center/answer/6204050?hl=en-CA'
-					),
-				)
-			)
-		);
-	}
-
-	/**
-	 * Check for author or byline signals.
-	 *
-	 * @param string $body Response HTML.
-	 * @param string $url  Audited URL.
-	 * @return Audit_Result
-	 */
-	private function run_byline( string $body, string $url ): Audit_Result {
-		$schema = $this->find_article_schema( ( new Meta_Extractor( $body, $url ) )->get_json_ld() );
-		if ( null !== $schema && ! empty( $schema['author'] ) ) {
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'JSON-LD author' ) . '<code>' . esc_html( $this->author_name( $schema['author'] ) ) . '</code>' ) ) );
-		}
-
-		if ( preg_match( '/<meta\s+[^>]*name=["\']author["\'][^>]*content=["\']([^"\']+)["\']/i', $body, $matches )
-			|| preg_match( '/<meta\s+[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']author["\']/i', $body, $matches )
-		) {
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'meta author' ) . '<code>' . esc_html( $matches[1] ) . '</code>' ) ) );
-		}
-
-		if ( preg_match( '/<[^>]*(?:class|rel)=["\'][^"\']*(?:author|byline)[^"\']*["\'][^>]*>(.*?)<\/[^>]+>/is', $body, $matches ) ) {
-			$byline = trim( html_entity_decode( wp_strip_all_tags( $matches[1] ), ENT_QUOTES, 'UTF-8' ) );
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'visible byline' ) . '<code>' . esc_html( '' !== $byline ? $byline : __( 'Byline element found', 'presswow-seo' ) ) . '</code>' ) ) );
-		}
-
-		return new Audit_Result(
-			Audit_Result::STATUS_RED,
-			$this->detail_list(
-				array(
-					$this->badge( 'red', 'byline' ) . esc_html__( 'No author or byline signal found.', 'presswow-seo' ) . $this->recommendation(
-						__( 'Show a visible byline and add author markup. Google News policies expect clear dates and bylines.', 'presswow-seo' ),
-						'<span class="byline">By Jane Doe</span>' . "\n" . '"author": {"@type": "Person", "name": "Jane Doe", "url": "https://example.com/authors/jane-doe"}',
-						'https://support.google.com/news/publisher-center/answer/6204050?hl=en-CA'
-					),
-				)
-			)
-		);
-	}
-
-	/**
-	 * Check for publisher, organization, about, or contact signals.
-	 *
-	 * @param string $body Response HTML.
-	 * @param string $url  Audited URL.
-	 * @return Audit_Result
-	 */
-	private function run_publisher( string $body, string $url ): Audit_Result {
-		$json_ld = ( new Meta_Extractor( $body, $url ) )->get_json_ld();
-		$schema  = $this->find_article_schema( $json_ld );
-		if ( null !== $schema && ! empty( $schema['publisher'] ) ) {
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'JSON-LD publisher' ) . '<code>' . esc_html( $this->publisher_name( $schema['publisher'] ) ) . '</code>' ) ) );
-		}
-
-		foreach ( $json_ld as $item ) {
-			$type = $item['@type'] ?? '';
-			if ( 'Organization' === $type || ( is_array( $type ) && in_array( 'Organization', $type, true ) ) ) {
-				return new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( array( $this->badge( 'green', 'Organization schema' ) . '<code>' . esc_html( (string) ( $item['name'] ?? __( 'Organization object found', 'presswow-seo' ) ) ) . '</code>' ) ) );
+	/** @param array<string, mixed>|null $schema Article schema node. */
+	private function run_dates( string $body, ?array $schema ): Audit_Result {
+		$found = array();
+		foreach ( array( 'datePublished', 'dateModified' ) as $field ) {
+			if ( ! empty( $schema[ $field ] ) ) {
+				$found[] = $this->badge_line( 'green', $field, $this->code( (string) $schema[ $field ] ) );
 			}
 		}
 
-		if ( preg_match( '/<a\s+[^>]*href=["\']([^"\']*(?:about|contact|impressum|team|staff)[^"\']*)["\'][^>]*>(.*?)<\/a>/is', $body, $matches ) ) {
-			$text = trim( html_entity_decode( wp_strip_all_tags( $matches[2] ), ENT_QUOTES, 'UTF-8' ) );
-
-			return new Audit_Result(
-				Audit_Result::STATUS_GREEN,
-				$this->detail_list(
-					array(
-						$this->badge( 'green', 'transparency link' ) . sprintf(
-							/* translators: 1: transparency link text, 2: transparency link URL. */
-							esc_html__( 'Found %1$s: %2$s', 'presswow-seo' ),
-							'<code>' . esc_html( '' !== $text ? $text : __( 'link', 'presswow-seo' ) ) . '</code>',
-							'<code>' . esc_html( $matches[1] ) . '</code>'
-						),
-					)
-				)
-			);
+		$processor = new \WP_HTML_Tag_Processor( $body );
+		$found_og  = false;
+		$found_tm  = false;
+		while ( $processor->next_tag() ) {
+			$tag = $processor->get_tag();
+			if ( ! $found_og && 'META' === $tag ) {
+				$prop = strtolower( (string) ( $processor->get_attribute( 'property' ) ?? $processor->get_attribute( 'name' ) ?? '' ) );
+				$val  = $processor->get_attribute( 'content' );
+				if ( 'article:published_time' === $prop && is_string( $val ) && '' !== $val ) {
+					$found_og = true;
+					$found[]  = $this->badge_line( 'green', 'article:published_time', $this->code( $val ) );
+				}
+			} elseif ( ! $found_tm && 'TIME' === $tag ) {
+				$dt = $processor->get_attribute( 'datetime' );
+				if ( is_string( $dt ) && '' !== $dt ) {
+					$found_tm = true;
+					$found[]  = $this->badge_line( 'green', 'time', $this->code( $dt ) );
+				}
+			}
+			if ( $found_og && $found_tm ) {
+				break;
+			}
 		}
 
-		return new Audit_Result(
-			Audit_Result::STATUS_YELLOW,
-			$this->detail_list(
-				array(
-					$this->badge( 'yellow', 'publisher' ) . esc_html__( 'No publisher/transparency signal found.', 'presswow-seo' ) . $this->recommendation(
-						__( 'Add publisher information and visible About/Contact links. Google News transparency policy expects information about authors, publication, publisher, company/network, and contact details.', 'presswow-seo' ),
-						'"publisher": {"@type": "Organization", "name": "Example News", "url": "https://example.com/"}' . "\n" . '<a href="/about/">About</a> <a href="/contact/">Contact</a>',
-						'https://support.google.com/news/publisher-center/answer/6204050?hl=en-CA'
-					),
-				)
-			)
-		);
+		return array() !== $found
+		? new Audit_Result( Audit_Result::STATUS_GREEN, $this->detail_list( $found ) )
+		: $this->single_result( Audit_Result::STATUS_RED, 'dates', esc_html__( 'No clear article date signal found.', 'presswow-seo' ) . $this->recommendation( __( 'Show a visible publication date and add machine-readable datePublished/dateModified in Article JSON-LD.', 'presswow-seo' ), "<time datetime=\"2026-05-18T09:00:00Z\">May 18, 2026</time>\n\"datePublished\": \"2026-05-18T09:00:00Z\"", self::POLICY_URL ) );
+	}
+
+	/** @param array<string, mixed>|null $schema Article schema node. */
+	private function run_byline( string $body, ?array $schema ): Audit_Result {
+		if ( ! empty( $schema['author'] ) ) {
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'JSON-LD author', $this->code( $this->entity_name( $schema['author'], __( 'Author object found', 'presswow-seo' ) ) ) );
+		}
+		$processor = new \WP_HTML_Tag_Processor( $body );
+		while ( $processor->next_tag( 'META' ) ) {
+			$content = 'author' === strtolower( (string) $processor->get_attribute( 'name' ) ) ? $processor->get_attribute( 'content' ) : null;
+			if ( is_string( $content ) && '' !== $content ) {
+				return $this->single_result( Audit_Result::STATUS_GREEN, 'meta author', $this->code( $content ) );
+			}
+		}
+		if ( 1 === preg_match( '/<[^>]*(?:class|rel)=["\'][^"\']*(?:author|byline)[^"\']*["\'][^>]*>(.*?)<\/[^>]+>/is', $body, $m ) ) {
+			$byline = $this->plain_text( $m[1] );
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'visible byline', $this->code( '' !== $byline ? $byline : __( 'Byline element found', 'presswow-seo' ) ) );
+		}
+		return $this->single_result( Audit_Result::STATUS_RED, 'byline', esc_html__( 'No author or byline signal found.', 'presswow-seo' ) . $this->recommendation( __( 'Show a visible byline and add author markup. Google News policies expect clear dates and bylines.', 'presswow-seo' ), "<span class=\"byline\">By Jane Doe</span>\n\"author\": {\"@type\": \"Person\", \"name\": \"Jane Doe\", \"url\": \"https://example.com/authors/jane-doe\"}", self::POLICY_URL ) );
 	}
 
 	/**
-	 * Extract display name from an author schema value.
-	 *
-	 * @param mixed $author Author value.
-	 * @return string
+	 * @param array<int, array<string, mixed>> $json_ld All flattened JSON-LD items.
+	 * @param array<string, mixed>|null        $schema  Article schema node.
 	 */
-	private function author_name( mixed $author ): string {
-		if ( is_string( $author ) ) {
-			return $author;
+	private function run_publisher( string $body, array $json_ld, ?array $schema ): Audit_Result {
+		if ( ! empty( $schema['publisher'] ) ) {
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'JSON-LD publisher', $this->code( $this->entity_name( $schema['publisher'], __( 'Publisher object found', 'presswow-seo' ) ) ) );
 		}
-
-		if ( is_array( $author ) && isset( $author['name'] ) ) {
-			return (string) $author['name'];
+		$org = $this->find_schema( $json_ld, array( 'Organization' ) );
+		if ( null !== $org ) {
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'Organization schema', $this->code( (string) ( $org['name'] ?? __( 'Organization object found', 'presswow-seo' ) ) ) );
 		}
-
-		if ( is_array( $author ) && isset( $author[0] ) ) {
-			return $this->author_name( $author[0] );
+		if ( 1 === preg_match( '/<a\s+[^>]*href=["\']([^"\']*(?:about|contact|impressum|team|staff)[^"\']*)["\'][^>]*>(.*?)<\/a>/is', $body, $m ) ) {
+			$text = $this->plain_text( $m[2] );
+			/* translators: 1: transparency link text, 2: transparency link URL. */
+			return $this->single_result( Audit_Result::STATUS_GREEN, 'transparency link', sprintf( esc_html__( 'Found %1$s: %2$s', 'presswow-seo' ), $this->code( '' !== $text ? $text : __( 'link', 'presswow-seo' ) ), $this->code( $m[1] ) ) );
 		}
+		return $this->single_result( Audit_Result::STATUS_YELLOW, 'publisher', esc_html__( 'No publisher/transparency signal found.', 'presswow-seo' ) . $this->recommendation( __( 'Add publisher information and visible About/Contact links. Google News transparency policy expects information about authors, publication, publisher, company/network, and contact details.', 'presswow-seo' ), "\"publisher\": {\"@type\": \"Organization\", \"name\": \"Example News\", \"url\": \"https://example.com/\"}\n<a href=\"/about/\">About</a> <a href=\"/contact/\">Contact</a>", self::POLICY_URL ) );
+	}
 
-		return __( 'Author object found', 'presswow-seo' );
+	private function plain_text( string $html ): string {
+		return trim( html_entity_decode( wp_strip_all_tags( $html ), ENT_QUOTES, 'UTF-8' ) );
+	}
+
+	private function entity_name( mixed $entity, string $fallback ): string {
+		return is_string( $entity ) ? $entity : ( is_array( $entity ) ? ( isset( $entity['name'] ) ? (string) $entity['name'] : ( isset( $entity[0] ) ? $this->entity_name( $entity[0], $fallback ) : $fallback ) ) : $fallback );
 	}
 
 	/**
-	 * Extract display name from a publisher schema value.
-	 *
-	 * @param mixed $publisher Publisher value.
-	 * @return string
-	 */
-	private function publisher_name( mixed $publisher ): string {
-		if ( is_string( $publisher ) ) {
-			return $publisher;
-		}
-
-		if ( is_array( $publisher ) && isset( $publisher['name'] ) ) {
-			return (string) $publisher['name'];
-		}
-
-		return __( 'Publisher object found', 'presswow-seo' );
-	}
-
-	/**
-	 * Find the first Article, NewsArticle, or BlogPosting JSON-LD node.
-	 *
 	 * @param array<int, array<string, mixed>> $items JSON-LD schema items.
+	 * @param array<int, string>               $types Accepted @type values.
 	 * @return array<string, mixed>|null
 	 */
-	private function find_article_schema( array $items ): ?array {
+	private function find_schema( array $items, array $types ): ?array {
 		foreach ( $items as $item ) {
-			$item_type = $item['@type'] ?? '';
-			foreach ( array( 'NewsArticle', 'Article', 'BlogPosting' ) as $type ) {
-				if ( is_array( $item_type ) && in_array( $type, $item_type, true ) ) {
-					return $item;
-				}
-				if ( $type === $item_type ) {
-					return $item;
-				}
+			$t = $item['@type'] ?? '';
+			if ( array() !== array_intersect( $types, is_array( $t ) ? $t : array( $t ) ) ) {
+				return $item;
 			}
 		}
-
 		return null;
-	}
-
-	/**
-	 * Render a status badge.
-	 *
-	 * @param string $status Badge status.
-	 * @param string $label  Badge label.
-	 * @return string
-	 */
-	private function badge( string $status, string $label ): string {
-		return '<span class="pwseo-audit__badge pwseo-audit__badge--' . esc_attr( $status ) . '">' . esc_html( $label ) . '</span> ';
-	}
-
-	/**
-	 * Render detail list.
-	 *
-	 * @param array<int, string> $items Detail list item HTML.
-	 * @return string
-	 */
-	private function detail_list( array $items ): string {
-		$html = '<ul class="pwseo-audit__detail-list">';
-		foreach ( $items as $item ) {
-			$html .= '<li>' . $item . '</li>';
-		}
-
-		return $html . '</ul>';
-	}
-
-	/**
-	 * Render remediation guidance for non-passing checks.
-	 *
-	 * @param string $text    Guidance text.
-	 * @param string $example Optional code example.
-	 * @param string $source  Optional source URL.
-	 * @return string
-	 */
-	private function recommendation( string $text, string $example = '', string $source = '' ): string {
-		$html = '<div class="pwseo-audit__recommendation"><strong>' . esc_html__( 'How to fix:', 'presswow-seo' ) . '</strong> ' . esc_html( $text );
-		if ( '' !== $example ) {
-			$html .= '<pre><code>' . esc_html( $example ) . '</code></pre>';
-		}
-		if ( '' !== $source ) {
-			$html .= '<br><a href="' . esc_url( $source ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Reference', 'presswow-seo' ) . '</a>';
-		}
-
-		return $html . '</div>';
-	}
-
-	/**
-	 * Return standardized failure when the page could not be fetched.
-	 *
-	 * @return Audit_Result
-	 */
-	private function fetch_failed(): Audit_Result {
-		return new Audit_Result( Audit_Result::STATUS_RED, '<p>' . esc_html__( 'Could not fetch the page for this Google News readiness check.', 'presswow-seo' ) . '</p>' );
 	}
 }

@@ -2,8 +2,6 @@
 /**
  * Cache headers audit check.
  *
- * Checks caching-related HTTP headers for SEO and performance best practices.
- *
  * @package PressWOW\SEO\Audit\Checks
  */
 
@@ -13,12 +11,8 @@ namespace PressWOW\SEO\Audit\Checks;
 
 use PressWOW\SEO\Audit\Audit_Result;
 use PressWOW\SEO\Audit\Url_Fetcher;
-use PressWOW\SEO\Contracts\Audit_Check_Interface;
 
-/**
- * Checks Cache-Control, ETag, Last-Modified, and Expires headers.
- */
-class Cache_Headers_Check implements Audit_Check_Interface {
+class Cache_Headers_Check extends Abstract_Audit_Check {
 
 	public function get_id(): string {
 		return 'cache-headers';
@@ -37,148 +31,75 @@ class Cache_Headers_Check implements Audit_Check_Interface {
 	}
 
 	public function run( Url_Fetcher $fetcher, string $url ): Audit_Result {
-		$headers = $fetcher->get_headers( $url );
-		$issues  = array();
-		$details = array();
-
-		// 1. Cache-Control header.
+		$headers       = $fetcher->get_headers( $url );
+		$status        = Audit_Result::STATUS_GREEN;
+		$details       = array();
 		$cache_control = $headers['cache-control'] ?? '';
 
-		if ( '' !== $cache_control ) {
-			$cc_lower = strtolower( $cache_control );
-
-			if ( str_contains( $cc_lower, 'no-store' ) || str_contains( $cc_lower, 'no-cache' ) ) {
-				$issues[]  = 'no-cache';
-				$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">Cache-Control</span> '
-				. sprintf(
-						/* translators: %s: header value */
-					esc_html__( '%s — Caching is restricted. Search engines must re-fetch this page every time.', 'presswow-seo' ),
-					'<code>' . esc_html( $cache_control ) . '</code>'
-				);
-			} elseif ( str_contains( $cc_lower, 'private' ) ) {
-				$issues[]  = 'private';
-				$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">Cache-Control</span> '
-				. sprintf(
-						/* translators: %s: header value */
-					esc_html__( '%s — Marked as private. CDNs and shared caches cannot store this response.', 'presswow-seo' ),
-					'<code>' . esc_html( $cache_control ) . '</code>'
-				);
-			} else {
-				// Extract max-age if present.
-				$max_age_info = '';
-				if ( preg_match( '/max-age=(\d+)/i', $cache_control, $ma_match ) ) {
-					$max_age      = (int) $ma_match[1];
-					$max_age_info = ' (' . $this->format_duration( $max_age ) . ')';
-				}
-
-				$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">Cache-Control</span> '
-				. '<code>' . esc_html( $cache_control ) . '</code>' . esc_html( $max_age_info );
-			}
+		// 1. Cache-Control header.
+		if ( '' === $cache_control ) {
+			$status    = Audit_Result::STATUS_YELLOW;
+			$details[] = $this->badge_line( 'yellow', 'Cache-Control', esc_html__( 'No Cache-Control header found. Adding one helps search engine crawlers and CDNs cache your page efficiently.', 'presswow-seo' ) );
 		} else {
-			$issues[]  = 'no-cache-control';
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">Cache-Control</span> '
-			. esc_html__( 'No Cache-Control header found. Adding one helps search engine crawlers and CDNs cache your page efficiently.', 'presswow-seo' );
+			$cc_lower = strtolower( $cache_control );
+			if ( str_contains( $cc_lower, 'no-store' ) || str_contains( $cc_lower, 'no-cache' ) ) {
+				$status = Audit_Result::STATUS_YELLOW;
+				/* translators: %s: header value */
+				$details[] = $this->badge_line( 'yellow', 'Cache-Control', sprintf( esc_html__( '%s — Caching is restricted. Search engines must re-fetch this page every time.', 'presswow-seo' ), $this->code( $cache_control ) ) );
+			} elseif ( str_contains( $cc_lower, 'private' ) ) {
+				$status = Audit_Result::STATUS_YELLOW;
+				/* translators: %s: header value */
+				$details[] = $this->badge_line( 'yellow', 'Cache-Control', sprintf( esc_html__( '%s — Marked as private. CDNs and shared caches cannot store this response.', 'presswow-seo' ), $this->code( $cache_control ) ) );
+			} else {
+				$max_age   = preg_match( '/max-age=(\d+)/i', $cache_control, $m ) ? ' (' . $this->format_duration( (int) $m[1] ) . ')' : '';
+				$details[] = $this->badge_line( 'green', 'Cache-Control', $this->code( $cache_control ) . esc_html( $max_age ) );
+			}
 		}
 
-		// 2. ETag header.
+		// 2. ETag, Last-Modified, and Expires headers.
 		$etag = $headers['etag'] ?? '';
-
 		if ( '' !== $etag ) {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">ETag</span> '
-			. sprintf(
-					/* translators: %s: ETag value */
-				esc_html__( 'ETag present: %s — Enables conditional requests (304 Not Modified).', 'presswow-seo' ),
-				'<code>' . esc_html( mb_substr( $etag, 0, 40 ) ) . '</code>'
-			);
+			/* translators: %s: ETag value */
+			$details[] = $this->badge_line( 'green', 'ETag', sprintf( esc_html__( 'ETag present: %s — Enables conditional requests (304 Not Modified).', 'presswow-seo' ), $this->code( mb_substr( $etag, 0, 40 ) ) ) );
 		}
 
-		// 3. Last-Modified header.
 		$last_modified = $headers['last-modified'] ?? '';
-
 		if ( '' !== $last_modified ) {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">Last-Modified</span> '
-			. sprintf(
-					/* translators: %s: date value */
-				esc_html__( 'Last-Modified: %s — Helps crawlers determine page freshness.', 'presswow-seo' ),
-				'<code>' . esc_html( $last_modified ) . '</code>'
-			);
+			/* translators: %s: date value */
+			$details[] = $this->badge_line( 'green', 'Last-Modified', sprintf( esc_html__( 'Last-Modified: %s — Helps crawlers determine page freshness.', 'presswow-seo' ), $this->code( $last_modified ) ) );
 		}
 
-		// 4. Expires header.
 		$expires = $headers['expires'] ?? '';
-
 		if ( '' !== $expires ) {
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--green">Expires</span> '
-			. '<code>' . esc_html( $expires ) . '</code>';
+			$details[] = $this->badge_line( 'green', 'Expires', $this->code( $expires ) );
 		}
 
-		// Check if we have at least one validation mechanism.
+		// 3. Validation mechanism check.
 		if ( '' === $etag && '' === $last_modified ) {
-			$issues[]  = 'no-validation';
-			$details[] = '<span class="pwseo-audit__badge pwseo-audit__badge--yellow">' . esc_html__( 'Validation', 'presswow-seo' ) . '</span> '
-			. esc_html__( 'Neither ETag nor Last-Modified header found. These enable conditional requests (304 responses), which reduces crawl bandwidth and speeds up re-crawling.', 'presswow-seo' );
+			$status    = Audit_Result::STATUS_YELLOW;
+			$details[] = $this->badge_line( 'yellow', __( 'Validation', 'presswow-seo' ), esc_html__( 'Neither ETag nor Last-Modified header found. These enable conditional requests (304 responses), which reduces crawl bandwidth and speeds up re-crawling.', 'presswow-seo' ) );
 		}
 
-		// Build output HTML.
-		$html = '<ul class="pwseo-audit__detail-list">';
-		foreach ( $details as $detail ) {
-			$html .= '<li>' . $detail . '</li>';
-		}
-		$html .= '</ul>';
-
-		// Determine status.
-		$has_cache_control = '' !== $cache_control && ! in_array( 'no-cache', $issues, true );
-		$has_validation    = '' !== $etag || '' !== $last_modified;
-
-		if ( $has_cache_control && $has_validation ) {
-			return new Audit_Result( Audit_Result::STATUS_GREEN, $html );
-		}
-
-		if ( $has_cache_control || $has_validation ) {
-			return new Audit_Result( Audit_Result::STATUS_YELLOW, $html );
-		}
-
-		return new Audit_Result( Audit_Result::STATUS_YELLOW, $html );
+		return new Audit_Result( $status, $this->detail_list( $details ) );
 	}
 
-	/**
-	 * Format a duration in seconds as a human-readable string.
-	 *
-	 * @param int $seconds Duration in seconds.
-	 * @return string Formatted duration.
-	 */
 	private function format_duration( int $seconds ): string {
 		if ( $seconds >= 86400 ) {
-			$days = (int) floor( $seconds / 86400 );
-			return sprintf(
-				/* translators: %d: number of days */
-				_n( '%d day', '%d days', $days, 'presswow-seo' ),
-				$days
-			);
+			$n = intdiv( $seconds, 86400 );
+			/* translators: %d: number of days */
+			return sprintf( _n( '%d day', '%d days', $n, 'presswow-seo' ), $n );
 		}
-
 		if ( $seconds >= 3600 ) {
-			$hours = (int) floor( $seconds / 3600 );
-			return sprintf(
-				/* translators: %d: number of hours */
-				_n( '%d hour', '%d hours', $hours, 'presswow-seo' ),
-				$hours
-			);
+			$n = intdiv( $seconds, 3600 );
+			/* translators: %d: number of hours */
+			return sprintf( _n( '%d hour', '%d hours', $n, 'presswow-seo' ), $n );
 		}
-
 		if ( $seconds >= 60 ) {
-			$minutes = (int) floor( $seconds / 60 );
-			return sprintf(
-				/* translators: %d: number of minutes */
-				_n( '%d minute', '%d minutes', $minutes, 'presswow-seo' ),
-				$minutes
-			);
+			$n = intdiv( $seconds, 60 );
+			/* translators: %d: number of minutes */
+			return sprintf( _n( '%d minute', '%d minutes', $n, 'presswow-seo' ), $n );
 		}
-
-		return sprintf(
-			/* translators: %d: number of seconds */
-			_n( '%d second', '%d seconds', $seconds, 'presswow-seo' ),
-			$seconds
-		);
+		/* translators: %d: number of seconds */
+		return sprintf( _n( '%d second', '%d seconds', $seconds, 'presswow-seo' ), $seconds );
 	}
 }

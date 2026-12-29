@@ -4,20 +4,13 @@
  * @package
  */
 
-const { test, expect } = require( '@wordpress/e2e-test-utils-playwright' );
-
-async function saveDraftAndPublish( page, requestUtils, postId ) {
-	await page.getByRole( 'button', { name: 'Save draft' } ).click();
-	await expect( page.locator( '.components-snackbar' ) ).toContainText(
-		/saved|updated|published/i
-	);
-
-	return requestUtils.rest( {
-		method: 'POST',
-		path: `/wp/v2/posts/${ postId }`,
-		data: { status: 'publish' },
-	} );
-}
+const {
+	test,
+	expect,
+	resetState,
+	readJsonLdGraph,
+	saveDraftAndPublish,
+} = require( '../../helpers/e2e-fixture' );
 
 async function selectBlockByName( page, blockName ) {
 	await page.waitForFunction(
@@ -39,22 +32,10 @@ async function selectBlockByName( page, blockName ) {
 	}, blockName );
 }
 
-async function getJsonLdItems( page ) {
-	const blocks = page.locator( 'script[type="application/ld+json"]' );
-	await expect( blocks ).toHaveCount( 1 );
-
-	const parsed = JSON.parse( await blocks.first().textContent() );
-	expect( parsed[ '@context' ] ).toBe( 'https://schema.org' );
-	expect( Array.isArray( parsed[ '@graph' ] ) ).toBe( true );
-
-	return parsed[ '@graph' ];
-}
-
 test.describe( 'PressWOW SEO block editor integrations', () => {
 	test.beforeEach( async ( { requestUtils } ) => {
 		await requestUtils.activatePlugin( 'presswow-seo' );
-		await requestUtils.activateTheme( 'twentytwentyfive' );
-		await requestUtils.deleteAllPosts();
+		await resetState( requestUtils );
 	} );
 
 	test( 'inserts a breadcrumb block and emits frontend breadcrumb markup and schema', async ( {
@@ -83,8 +64,8 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 			},
 		} );
 		await selectBlockByName( page, 'presswow-seo/breadcrumb' );
+		await editor.openDocumentSettingsSidebar();
 
-		await expect( page.getByText( 'Breadcrumb overrides' ) ).toBeVisible();
 		await expect(
 			editor.canvas.locator( 'nav[aria-label="Breadcrumb"]' ).first()
 		).toBeVisible();
@@ -107,18 +88,17 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 			page.locator( '.pwseo-breadcrumb__item--current' ).first()
 		).toContainText( 'Breadcrumb Block E2E Post' );
 
-		const jsonLd = await getJsonLdItems( page );
+		const jsonLd = await readJsonLdGraph( page );
 		const breadcrumbSchema = jsonLd.find(
 			( item ) => item[ '@type' ] === 'BreadcrumbList'
 		);
-
 		expect( breadcrumbSchema ).toBeTruthy();
 		expect(
 			breadcrumbSchema.itemListElement.map( ( item ) => item.name )
 		).toContain( 'Breadcrumb Block E2E Post' );
 	} );
 
-	test( 'marks a Details block as FAQ and emits decorated FAQPage output', async ( {
+	test( 'marks a plain Details block as FAQ via inspector and toolbar controls', async ( {
 		page,
 		admin,
 		editor,
@@ -135,19 +115,32 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 			window?.wp?.blocks?.getBlockType( 'core/details' )
 		);
 
-		await editor.setContent(
-			'<!-- wp:details {"summary":"What does the E2E FAQ prove?","pwseoIsFaqQuestion":true,"pwseoSummaryDecorator":"h3"} -->' +
-				'<details class="wp-block-details"><summary>What does the E2E FAQ prove?</summary>' +
-				'<!-- wp:paragraph --><p>It proves the editor extension saves and frontend schema renders.</p><!-- /wp:paragraph -->' +
-				'</details>' +
-				'<!-- /wp:details -->'
-		);
+		await editor.insertBlock( {
+			name: 'core/details',
+			attributes: {
+				summary: 'What does the E2E FAQ prove?',
+			},
+			innerBlocks: [
+				{
+					name: 'core/paragraph',
+					attributes: {
+						content:
+							'It proves the editor extension saves and frontend schema renders.',
+					},
+				},
+			],
+		} );
 		await selectBlockByName( page, 'core/details' );
+		await editor.openDocumentSettingsSidebar();
 
-		await expect( page.getByLabel( 'Use as FAQ question' ) ).toBeVisible();
-		await expect(
-			page.getByRole( 'button', { name: /Summary heading level/ } )
-		).toBeVisible();
+		await page.getByLabel( 'Use as FAQ question' ).check();
+		await page
+			.getByRole( 'button', { name: /Summary heading level/ } )
+			.click();
+		await page
+			.locator( '[role="menuitem"], [role="menuitemradio"]' )
+			.filter( { hasText: /^H3$/ } )
+			.click();
 
 		const content = await editor.getEditedPostContent();
 		expect( content ).toContain( '"pwseoIsFaqQuestion":true' );
@@ -164,11 +157,10 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 			'What does the E2E FAQ prove?'
 		);
 
-		const jsonLd = await getJsonLdItems( page );
+		const jsonLd = await readJsonLdGraph( page );
 		const faqSchema = jsonLd.find(
 			( item ) => item[ '@type' ] === 'FAQPage'
 		);
-
 		expect( faqSchema ).toBeTruthy();
 		expect( faqSchema.mainEntity[ 0 ].name ).toBe(
 			'What does the E2E FAQ prove?'
@@ -181,6 +173,7 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 	test( 'loads legacy saved core/details FAQ markup without block recovery', async ( {
 		page,
 		admin,
+		editor,
 		requestUtils,
 	} ) => {
 		const legacyContent = [
@@ -206,11 +199,19 @@ test.describe( 'PressWOW SEO block editor integrations', () => {
 		await page.waitForFunction( () =>
 			window?.wp?.blocks?.getBlockType( 'core/details' )
 		);
-		await expect(
-			page.getByRole( 'button', { name: 'Attempt Block Recovery' } )
-		).toHaveCount( 0 );
+		await expect( page.locator( '.block-editor-warning' ) ).toHaveCount(
+			0
+		);
+		const allValid = await page.evaluate( () =>
+			window.wp.data
+				.select( 'core/block-editor' )
+				.getBlocks()
+				.every( ( block ) => block.isValid )
+		);
+		expect( allValid ).toBe( true );
 
 		await selectBlockByName( page, 'core/details' );
+		await editor.openDocumentSettingsSidebar();
 		await expect( page.getByLabel( 'Use as FAQ question' ) ).toBeVisible();
 		await expect(
 			page.getByRole( 'button', { name: /Summary heading level/ } )

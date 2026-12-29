@@ -11,6 +11,7 @@ const loadLocationsScript = () => {
 	} );
 
 	jest.resetModules();
+	require( '../../assets/js/admin-ui.js' );
 	require( '../../assets/js/locations-page.js' );
 };
 
@@ -21,7 +22,6 @@ describe( 'PressWOW SEO locations page script', () => {
 
 	beforeEach( () => {
 		document.body.innerHTML = '';
-		window.confirm = jest.fn();
 	} );
 
 	it( 'adds and removes opening-hour slots while preserving sequential field names', () => {
@@ -140,5 +140,50 @@ describe( 'PressWOW SEO locations page script', () => {
 		expect( overrideField.style.display ).toBe( '' );
 		expect( wpDefault.style.display ).toBe( 'none' );
 		expect( defaultImage.style.display ).toBe( 'none' );
+	} );
+
+	it( 'removes the empty-state banner when adding the first location', () => {
+		const originalScrollIntoView = window.Element.prototype.scrollIntoView;
+		window.Element.prototype.scrollIntoView = jest.fn();
+
+		try {
+			document.body.innerHTML = `
+				<div class="wrap">
+					<button type="button" id="pwseo-add-location">Add Location</button>
+					<div class="pwseo-locations-empty" id="pwseo-locations-empty">
+						<p>No locations yet. Add your first business location to get started.</p>
+					</div>
+					<div class="pwseo-locations-list" id="pwseo-locations-list"></div>
+					<template id="pwseo-location-template">
+						<div class="pwseo-location" id="loc-" data-pwseo-location="">
+							<input type="hidden" name="pwseo_location_id" value="stale" />
+							<label for="pwseo-loc-new-internal-name">Internal name *</label>
+							<input type="text" id="pwseo-loc-new-internal-name" name="pwseo_loc[internal_name]" value="" />
+						</div>
+					</template>
+				</div>
+			`;
+
+			expect(
+				document.getElementById( 'pwseo-locations-empty' )
+			).not.toBeNull();
+
+			document.getElementById( 'pwseo-add-location' ).click();
+
+			expect(
+				document.getElementById( 'pwseo-locations-empty' )
+			).toBeNull();
+			const addedCard = document.querySelector(
+				'#pwseo-locations-list .pwseo-location'
+			);
+			expect( addedCard ).not.toBeNull();
+			expect( addedCard.id ).toMatch( /^loc-new_/ );
+			expect(
+				addedCard.querySelector( 'input[name="pwseo_location_id"]' )
+					.value
+			).toBe( '' );
+		} finally {
+			window.Element.prototype.scrollIntoView = originalScrollIntoView;
+		}
 	} );
 } );

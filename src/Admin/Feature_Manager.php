@@ -2,9 +2,6 @@
 /**
  * Feature manager.
  *
- * Loads generated SEO feature metadata. SEO features are always
- * active; there is intentionally no admin activation list.
- *
  * @package PressWOW\SEO\Admin
  */
 
@@ -13,43 +10,31 @@ declare( strict_types=1 );
 namespace PressWOW\SEO\Admin;
 
 /**
- * Discovers feature manifests and exposes an always-active feature list.
+ * Loads generated feature manifests and exposes the always-active feature registry.
  */
 class Feature_Manager {
 
-	/**
-	 * Discovered features keyed by slug.
-	 *
-	 * @var array<string, array<string, mixed>>
-	 */
+	/** @var array<string, array<string, mixed>>|null */
+	private static ?array $cached_registry = null;
+
+	/** @var array<string, array<string, mixed>> */
 	private array $features = array();
 
-	/**
-	 * Constructor.
-	 */
 	public function __construct() {
-		$this->discover_features();
+		$this->features = self::$cached_registry ??= $this->load_registry();
 	}
 
-	/**
-	 * Load the committed feature registry.
-	 *
-	 * @return void
-	 */
-	private function discover_features(): void {
+	/** @return array<string, array<string, mixed>> */
+	private function load_registry(): array {
 		$registry_file = PWSEO_PATH . 'generated/feature-registry.php';
-		if ( ! is_file( $registry_file ) ) {
-			_doing_it_wrong( __METHOD__, 'The generated feature registry is missing. Run scripts/generate-metadata-registries from the engineering workspace.', esc_html( PWSEO_VERSION ) );
-			return;
+		$raw           = is_file( $registry_file ) ? require $registry_file : null;
+		if ( ! is_array( $raw ) ) {
+			_doing_it_wrong( __METHOD__, 'The generated feature registry is missing or invalid. Run scripts/generate-metadata-registries from the engineering workspace.', esc_html( PWSEO_VERSION ) );
+			return array();
 		}
 
-		$features = require $registry_file;
-		if ( ! is_array( $features ) ) {
-			_doing_it_wrong( __METHOD__, 'The generated feature registry is invalid. Run scripts/generate-metadata-registries from the engineering workspace.', esc_html( PWSEO_VERSION ) );
-			return;
-		}
-
-		foreach ( $features as $slug => $data ) {
+		$validated = array();
+		foreach ( $raw as $slug => $data ) {
 			if (
 				! is_string( $slug )
 				|| ! is_array( $data )
@@ -61,49 +46,31 @@ class Feature_Manager {
 				|| in_array( '..', explode( '/', $data['path'] ), true )
 			) {
 				_doing_it_wrong( __METHOD__, 'The generated feature registry contains invalid metadata.', esc_html( PWSEO_VERSION ) );
-				$this->features = array();
-				return;
+				return array();
 			}
 
-			$data['path']            = PWSEO_PATH . $data['path'];
-			$this->features[ $slug ] = $data;
+			$data['path']       = PWSEO_PATH . $data['path'];
+			$validated[ $slug ] = $data;
 		}
+
+		return $validated;
 	}
 
-	/**
-	 * Get all discovered features.
-	 *
-	 * @return array<string, array<string, mixed>>
-	 */
+	/** @return array<string, array<string, mixed>> */
 	public function get_all_features(): array {
 		return $this->features;
 	}
 
-	/**
-	 * Get active feature slugs. SEO treats every valid feature manifest as active.
-	 *
-	 * @return array<string>
-	 */
+	/** @return array<int, string> */
 	public function get_active_slugs(): array {
 		return array_keys( $this->features );
 	}
 
-	/**
-	 * Check if a feature is active.
-	 *
-	 * @param string $slug Feature slug.
-	 * @return bool
-	 */
 	public function is_active( string $slug ): bool {
 		return isset( $this->features[ $slug ] );
 	}
 
-	/**
-	 * Get a single feature's data.
-	 *
-	 * @param string $slug Feature slug.
-	 * @return array<string, mixed>|null
-	 */
+	/** @return array<string, mixed>|null */
 	public function get_feature( string $slug ): ?array {
 		return $this->features[ $slug ] ?? null;
 	}

@@ -19,6 +19,8 @@
 
 declare( strict_types=1 );
 
+use PressWOW\SEO\Generated\Plugin_Kernel;
+
 // Prevent direct access.
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -33,46 +35,7 @@ define( 'PWSEO_BASENAME', plugin_basename( __FILE__ ) );
 
 require_once PWSEO_PATH . 'src/Generated/Plugin_Kernel.php';
 
-/**
- * Check plugin requirements.
- *
- * @return bool True if requirements are met.
- */
-function pwseo_check_requirements(): bool {
-	return \PressWOW\SEO\Generated\Plugin_Kernel::check_requirements();
-}
-
-/**
- * Load Composer autoloader.
- *
- * @return bool True if autoloader loaded successfully.
- */
-function pwseo_load_autoloader(): bool {
-	return \PressWOW\SEO\Generated\Plugin_Kernel::load_autoloader();
-}
-
-/**
- * Initialize the plugin.
- *
- * @return void
- */
-function pwseo_init(): void {
-	\PressWOW\SEO\Generated\Plugin_Kernel::boot();
-}
-add_action( 'plugins_loaded', 'pwseo_init' );
-
-/**
- * Initialize the native PressWOW Console update client.
- *
- * The client reads PW_CONSOLE_USER and PW_CONSOLE_LICENSE from wp-config.php
- * only when it makes an authenticated Console request.
- *
- * @return void
- */
-function pwseo_init_update_checker(): void {
-	\PressWOW\SEO\Generated\Plugin_Kernel::init_update_checker();
-}
-add_action( 'init', 'pwseo_init_update_checker' );
+Plugin_Kernel::register_hooks();
 
 /**
  * Flush rewrite rules when flagged.
@@ -156,4 +119,9 @@ function pwseo_deactivate(): void {
 	flush_rewrite_rules();
 }
 
-\PressWOW\SEO\Generated\Plugin_Kernel::register_lifecycle_hooks( 'pwseo_activate', 'pwseo_deactivate', false, false, true, true );
+Plugin_Kernel::register_lifecycle_hooks(
+	'pwseo_activate',
+	'pwseo_deactivate',
+	activation_requires_autoloader: true,
+	deactivation_requires_autoloader: true
+);

@@ -8,6 +8,7 @@ import { registerPlugin } from '@wordpress/plugins';
 import { PluginSidebar } from '@wordpress/editor';
 import { useEntityProp } from '@wordpress/core-data';
 import { select as dataSelect, useSelect } from '@wordpress/data';
+import { useMemo } from '@wordpress/element';
 import {
 	PanelBody,
 	TextControl,
@@ -18,27 +19,18 @@ import {
 } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 
-/**
- * Render vertically spaced controls without relying on experimental components.
- *
- * @param {Object}          props          Component props.
- * @param {number}          props.spacing  Gap in WordPress spacing units.
- * @param {React.ReactNode} props.children Child controls.
- * @return {Object} Vertically spaced controls.
- */
 const VStack = ( { spacing, children } ) => (
 	<div style={ { display: 'grid', gap: spacing * 4 } }>{ children }</div>
 );
 
-/**
- * Custom SEO icon (magnifying glass).
- */
 const SeoIcon = () => (
 	<svg
 		xmlns="http://www.w3.org/2000/svg"
 		viewBox="0 0 24 24"
 		width="24"
 		height="24"
+		aria-hidden="true"
+		focusable="false"
 	>
 		<path
 			fill="currentColor"
@@ -47,214 +39,154 @@ const SeoIcon = () => (
 	</svg>
 );
 
-/**
- * Render a single schema field based on its type config.
- *
- * @param {Object}                          props            Component props.
- * @param {Object}                          props.fieldDef   Field definition from config.
- * @param {unknown}                         props.value      Current value.
- * @param {(...args: unknown[]) => unknown} props.onChange   Change handler.
- * @param {Object}                          props.wpDefaults WordPress-derived default values.
- */
-const SchemaField = ( { fieldDef, value, onChange, wpDefaults } ) => {
-	const { label, type, options, required, help, wpDefault } = fieldDef;
-	const fieldLabel = required ? label + ' *' : label;
-
-	// Resolve placeholder from wpDefault key (e.g. 'siteName' → window.pwseoSchema.wpDefaults.siteName).
-	const defaults = wpDefaults || window.pwseoSchema?.wpDefaults || {};
-	const placeholder = wpDefault ? defaults[ wpDefault ] || '' : '';
-	let helpText;
-	if ( help && placeholder ) {
-		helpText =
-			help +
-			' — ' +
-			__( 'defaults to', 'presswow-seo' ) +
-			' ' +
-			placeholder;
-	} else if ( help ) {
-		helpText = help;
-	} else if ( placeholder ) {
-		helpText = __( 'Defaults to', 'presswow-seo' ) + ' ' + placeholder;
-	}
-
-	switch ( type ) {
-		case 'select':
-			return (
-				<SelectControl
-					label={ fieldLabel }
-					value={ value || '' }
-					options={ Object.entries( options ).map(
-						( [ val, lbl ] ) => ( {
-							label: lbl,
-							value: val,
-						} )
-					) }
-					onChange={ onChange }
-					help={ help || undefined }
-				/>
-			);
-
-		case 'textarea':
-			return (
-				<TextareaControl
-					label={ fieldLabel }
-					value={ value || '' }
-					onChange={ onChange }
-					help={ helpText }
-					placeholder={ placeholder }
-					rows={ 4 }
-				/>
-			);
-
-		case 'checkbox':
-			return (
-				<CheckboxControl
-					label={ label }
-					checked={ !! value }
-					onChange={ onChange }
-					help={ help || undefined }
-				/>
-			);
-
-		default:
-			// text, url, number, date, datetime-local
-			return (
-				<TextControl
-					label={ fieldLabel }
-					value={ value || '' }
-					onChange={ onChange }
-					help={ helpText }
-					placeholder={ placeholder }
-					type={
-						[ 'datetime-local', 'date', 'number', 'url' ].includes(
-							type
-						)
-							? type
-							: 'text'
-					}
-				/>
-			);
-	}
+const COUNTER_COLORS = {
+	good: 'var(--wpds-color-foreground-content-success, #007017)',
+	warn: 'var(--wpds-color-foreground-content-caution, #996800)',
+	bad: 'var(--wpds-color-foreground-content-error, #d63638)',
 };
 
-/**
- * FAQ Repeater component for the sidebar.
- *
- * @param {Object}                          props          Component props.
- * @param {Array}                           props.items    Current FAQ items.
- * @param {(...args: unknown[]) => unknown} props.onChange Change handler receiving new items array.
- */
-const FaqRepeater = ( { items, onChange } ) => {
-	const safeItems = Array.isArray( items ) ? items : [];
+const getCounterColor = ( count, min, max, isEmpty = count === 0 ) => {
+	if ( ! isEmpty && count >= min && count <= max ) {
+		return COUNTER_COLORS.good;
+	}
+	return ! isEmpty && count < min ? COUNTER_COLORS.warn : COUNTER_COLORS.bad;
+};
 
-	const addItem = () => {
-		onChange( [ ...safeItems, { question: '', answer: '' } ] );
-	};
+const toSelectOptions = ( entries, placeholder ) => [
+	...( placeholder ? [ { label: placeholder, value: '' } ] : [] ),
+	...entries.map( ( [ value, label ] ) => ( { label, value } ) ),
+];
 
-	const removeItem = ( index ) => {
-		const updated = safeItems.filter( ( _, i ) => i !== index );
-		onChange( updated );
-	};
+const EmptyLinkNotice = ( { text, url, linkText, style } ) => (
+	<p style={ style }>
+		{ text }
+		{ url && (
+			<>
+				{ ' ' }
+				<a href={ url }>{ linkText }</a>
+			</>
+		) }
+	</p>
+);
 
-	const updateItem = ( index, key, value ) => {
-		const updated = safeItems.map( ( item, i ) =>
-			i === index ? { ...item, [ key ]: value } : item
-		);
-		onChange( updated );
-	};
+const CheckboxGroup = ( { options, selected, onToggle } ) => (
+	<VStack spacing={ 2 }>
+		{ options.map( ( { value, label } ) => (
+			<CheckboxControl
+				key={ value }
+				label={ label }
+				checked={ selected.includes( value ) }
+				onChange={ ( checked ) => onToggle( value, checked ) }
+			/>
+		) ) }
+	</VStack>
+);
 
-	return (
-		<div>
-			<p style={ { fontWeight: 600, marginBottom: 8 } }>
-				{ __( 'Questions & Answers', 'presswow-seo' ) }
-			</p>
-			<VStack spacing={ 3 }>
-				{ safeItems.map( ( item, index ) => (
-					<div
-						key={ index }
-						style={ {
-							padding: 12,
-							background:
-								'var(--wpds-color-background-surface-neutral-weak)',
-							border: '1px solid var(--wpds-color-stroke-surface-neutral)',
-							borderRadius: 'var(--wpds-border-radius-md)',
-						} }
-					>
-						<VStack spacing={ 3 }>
-							<TextControl
-								label={ __( 'Question', 'presswow-seo' ) }
-								value={ item.question || '' }
-								onChange={ ( val ) =>
-									updateItem( index, 'question', val )
-								}
-							/>
-							<TextareaControl
-								label={ __( 'Answer', 'presswow-seo' ) }
-								value={ item.answer || '' }
-								onChange={ ( val ) =>
-									updateItem( index, 'answer', val )
-								}
-								rows={ 2 }
-							/>
-							<Button
-								isDestructive
-								size="small"
-								onClick={ () => removeItem( index ) }
-							>
-								{ __( 'Remove', 'presswow-seo' ) }
-							</Button>
-						</VStack>
-					</div>
-				) ) }
-			</VStack>
-			<Button
-				variant="secondary"
-				size="small"
-				onClick={ addItem }
-				style={ { marginTop: 8 } }
+const PwaiFieldButton = window.pwai?.FieldButton || null;
+const aiTemplatePaths = window.pwseoSeoMeta?.aiTemplatePaths || null;
+const audienceOptions = ( window.pwseoSeoMeta?.audiences || [] ).map(
+	( { id, name } ) => ( { value: id, label: name } )
+);
+const audiencesSettingsUrl = window.pwseoSeoMeta?.audiencesSettingsUrl || '';
+const HELP_ROW_STYLE = {
+	display: 'inline-flex',
+	alignItems: 'center',
+	gap: 8,
+	flexWrap: 'wrap',
+	marginTop: 4,
+	fontSize: 12,
+};
+
+const CounterField = ( {
+	Control = TextareaControl,
+	label,
+	value,
+	onChange,
+	placeholder,
+	rows,
+	postId,
+	templatePath,
+	count,
+	min,
+	max,
+	isEmpty,
+	counterLabel,
+} ) => (
+	<div>
+		<Control
+			label={ label }
+			value={ value }
+			onChange={ onChange }
+			placeholder={ placeholder }
+			rows={ rows }
+		/>
+		<div style={ HELP_ROW_STYLE }>
+			{ PwaiFieldButton && templatePath && (
+				<PwaiFieldButton
+					postId={ postId }
+					templatePath={ templatePath }
+					onGenerated={ onChange }
+				/>
+			) }
+			<span
+				style={ { color: getCounterColor( count, min, max, isEmpty ) } }
 			>
-				{ __( 'Add Question', 'presswow-seo' ) }
-			</Button>
+				{ counterLabel }
+			</span>
 		</div>
+	</div>
+);
+
+const INPUT_TYPES = [ 'datetime-local', 'date', 'number', 'url' ];
+
+const SchemaField = ( { fieldDef, value, onChange, wpDefaults } ) => {
+	const { label, type, options, required, help, wpDefault } = fieldDef;
+	const fieldLabel = required ? `${ label } *` : label;
+	const defaults = wpDefaults || window.pwseoSchema?.wpDefaults || {};
+	const placeholder = wpDefault ? defaults[ wpDefault ] || '' : '';
+	const defPrefix = help
+		? `${ help } — ${ __( 'defaults to', 'presswow-seo' ) }`
+		: __( 'Defaults to', 'presswow-seo' );
+	const helpText = placeholder ? `${ defPrefix } ${ placeholder }` : help;
+
+	if ( 'select' === type ) {
+		return (
+			<SelectControl
+				label={ fieldLabel }
+				value={ value || '' }
+				options={ toSelectOptions( Object.entries( options ) ) }
+				onChange={ onChange }
+				help={ help || undefined }
+			/>
+		);
+	}
+	if ( 'checkbox' === type ) {
+		return (
+			<CheckboxControl
+				label={ label }
+				checked={ Boolean( value ) }
+				onChange={ onChange }
+				help={ help || undefined }
+			/>
+		);
+	}
+	const Control = 'textarea' === type ? TextareaControl : TextControl;
+	const extra =
+		'textarea' === type
+			? { rows: 4 }
+			: { type: INPUT_TYPES.includes( type ) ? type : 'text' };
+	return (
+		<Control
+			label={ fieldLabel }
+			value={ value || '' }
+			onChange={ onChange }
+			help={ helpText }
+			placeholder={ placeholder }
+			{ ...extra }
+		/>
 	);
 };
 
-/**
- * Returns true when a field definition is sourced from a saved Location.
- *
- * @param {Object} fieldDef Field definition object.
- * @return {boolean} Whether the field comes from a saved location.
- */
-const isLocationField = ( fieldDef ) => fieldDef?.source === 'location';
-
-/**
- * Build SelectControl options for the Location picker.
- *
- * Prepends a blank "Select…" option then maps every entry from
- * `window.pwseoSchema.locations` (populated by PHP).
- *
- * @return {Array<{label: string, value: string}>} Location picker options.
- */
-const getLocationOptions = () => {
-	const locations = window.pwseoSchema?.locations || [];
-	return [
-		{ label: __( 'Select\u2026', 'presswow-seo' ), value: '' },
-		...locations.map( ( loc ) => ( {
-			label: loc.label,
-			value: loc.value,
-		} ) ),
-	];
-};
-
-/**
- * Render fields for a single schema type.
- *
- * @param {Object}                          props               Component props.
- * @param {Object}                          props.typeConfig    Type configuration from pwseoSchema.types.
- * @param {Object}                          props.typeData      Stored field values for this type.
- * @param {(...args: unknown[]) => unknown} props.onFieldChange Callback: ( fieldKey, value ) => void.
- * @param {Object}                          props.wpDefaults    WordPress-derived default values.
- */
 const SchemaTypeFields = ( {
 	typeConfig,
 	typeData,
@@ -264,118 +196,92 @@ const SchemaTypeFields = ( {
 	if ( ! typeConfig.fields ) {
 		return null;
 	}
-
-	const allFields = Object.entries( typeConfig.fields || {} );
-	const hasLocationFields = allFields.some( ( [ , fieldDef ] ) =>
-		isLocationField( fieldDef )
+	const allFields = Object.entries( typeConfig.fields );
+	const hasLocation = allFields.some(
+		( [ , d ] ) => d?.source === 'location'
 	);
-	const visibleFields = allFields.filter(
-		( [ , fieldDef ] ) => ! isLocationField( fieldDef )
-	);
-
+	const visible = allFields.filter( ( [ , d ] ) => d?.source !== 'location' );
 	const locations = window.pwseoSchema?.locations || [];
-	const locationSettingsUrl = window.pwseoSchema?.locationSettingsUrl || '';
-	const hasStoredLocation = Object.prototype.hasOwnProperty.call(
+	const selectedLoc = Object.prototype.hasOwnProperty.call(
 		typeData,
 		'_location_id'
-	);
-	const defaultLocationId =
-		1 === locations.length ? locations[ 0 ].value : '';
-	const selectedLocationId = hasStoredLocation
+	)
 		? typeData._location_id || ''
-		: defaultLocationId;
-
-	// Warn when a previously saved location ID no longer exists in the list.
-	const locationMissing =
-		selectedLocationId &&
-		! locations.some( ( loc ) => loc.value === selectedLocationId );
+		: ( 1 === locations.length && locations[ 0 ].value ) || '';
+	const locMissing =
+		selectedLoc && ! locations.some( ( l ) => l.value === selectedLoc );
 
 	return (
 		<VStack spacing={ 4 }>
-			{ hasLocationFields && (
-				<>
-					{ 0 === locations.length ? (
-						<p style={ { margin: 0 } }>
-							{ __( 'No locations saved yet.', 'presswow-seo' ) }
-							{ locationSettingsUrl && (
-								<>
-									{ ' ' }
-									<a href={ locationSettingsUrl }>
-										{ __(
-											'Add them in Settings > Locations.',
-											'presswow-seo'
-										) }
-									</a>
-								</>
+			{ hasLocation &&
+				( 0 === locations.length ? (
+					<EmptyLinkNotice
+						style={ { margin: 0 } }
+						text={ __( 'No locations saved yet.', 'presswow-seo' ) }
+						url={ window.pwseoSchema?.locationSettingsUrl || '' }
+						linkText={ __(
+							'Add them in Settings > Locations.',
+							'presswow-seo'
+						) }
+					/>
+				) : (
+					<>
+						<SelectControl
+							label={ __( 'Location', 'presswow-seo' ) }
+							value={ selectedLoc }
+							options={ toSelectOptions(
+								locations.map( ( l ) => [ l.value, l.label ] ),
+								__( 'Select\u2026', 'presswow-seo' )
 							) }
-						</p>
-					) : (
-						<>
-							<SelectControl
-								label={ __( 'Location', 'presswow-seo' ) }
-								value={ selectedLocationId }
-								options={ getLocationOptions() }
-								onChange={ ( value ) =>
-									onFieldChange( '_location_id', value )
-								}
-							/>
-							{ locationMissing && (
-								<p style={ { margin: 0, color: '#d63638' } }>
-									{ __(
-										'The previously selected location no longer exists. Please choose a new one.',
-										'presswow-seo'
-									) }
-								</p>
-							) }
-						</>
-					) }
-				</>
-			) }
-
-			{ visibleFields.map( ( [ fieldKey, fieldDef ] ) => {
-				if ( 'repeater' === fieldDef.type ) {
-					return (
-						<FaqRepeater
-							key={ fieldKey }
-							items={ typeData[ fieldKey ] }
-							onChange={ ( val ) =>
-								onFieldChange( fieldKey, val )
+							onChange={ ( v ) =>
+								onFieldChange( '_location_id', v )
 							}
 						/>
-					);
-				}
-
-				return (
-					<SchemaField
-						key={ fieldKey }
-						fieldDef={ fieldDef }
-						value={ typeData[ fieldKey ] }
-						onChange={ ( val ) => onFieldChange( fieldKey, val ) }
-						wpDefaults={ wpDefaults }
-					/>
-				);
-			} ) }
+						{ locMissing && (
+							<p
+								style={ {
+									margin: 0,
+									color: COUNTER_COLORS.bad,
+								} }
+							>
+								{ __(
+									'The previously selected location no longer exists. Please choose a new one.',
+									'presswow-seo'
+								) }
+							</p>
+						) }
+					</>
+				) ) }
+			{ visible.map( ( [ key, def ] ) => (
+				<SchemaField
+					key={ key }
+					fieldDef={ def }
+					value={ typeData[ key ] }
+					onChange={ ( val ) => onFieldChange( key, val ) }
+					wpDefaults={ wpDefaults }
+				/>
+			) ) }
 		</VStack>
 	);
 };
 
-/**
- * Schema panels — renders the "Schema" add-type panel plus one PanelBody per active type.
- *
- * @param {Object}                          props            Component props.
- * @param {Object}                          props.meta       Post meta object.
- * @param {(...args: unknown[]) => unknown} props.setMeta    Raw setMeta for atomic multi-key updates.
- * @param {(...args: unknown[]) => unknown} props.updateMeta Single-key meta updater.
- * @param {string}                          props.postTitle  Current post title.
- */
+const AUTHOR_FIELDS = [
+	[ '_pwseo_schema_author_name', 'Author Name', 'text' ],
+	[ '_pwseo_schema_author_url', 'Author URL', 'url' ],
+	[ '_pwseo_schema_author_image', 'Author Image URL', 'url' ],
+];
+
 const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
+	const wpDefaults = useMemo(
+		() => ( {
+			...( window.pwseoSchema?.wpDefaults || {} ),
+			postTitle: postTitle || '',
+		} ),
+		[ postTitle ]
+	);
+
 	const schemaConfig = window.pwseoSchema?.types || {};
 	const typeKeys = Object.keys( schemaConfig );
-	const wpDefaults = {
-		...( window.pwseoSchema?.wpDefaults || {} ),
-		postTitle: postTitle || '',
-	};
-
 	if ( ! typeKeys.length ) {
 		return null;
 	}
@@ -384,65 +290,44 @@ const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
 		? meta._pwseo_schema_types.filter( ( t ) => schemaConfig[ t ] )
 		: [];
 	const schemaData = meta?._pwseo_schema_data || {};
+	const available = typeKeys.filter( ( t ) => ! activeTypes.includes( t ) );
+	const authorSources = window.pwseoSchema?.authorSources || {};
+	const authorSource = meta?._pwseo_schema_author_source || '';
 
-	const updateTypeFieldData = ( typeSlug, fieldKey, value ) => {
-		const currentTypeData = schemaData[ typeSlug ] || {};
+	const updateField = ( slug, key, val ) =>
 		updateMeta( '_pwseo_schema_data', {
 			...schemaData,
-			[ typeSlug ]: {
-				...currentTypeData,
-				[ fieldKey ]: value,
-			},
+			[ slug ]: { ...( schemaData[ slug ] || {} ), [ key ]: val },
 		} );
-	};
 
-	const removeType = ( typeSlug ) => {
-		const newTypes = activeTypes.filter( ( t ) => t !== typeSlug );
-		const newData = { ...schemaData };
-		delete newData[ typeSlug ];
-		// Atomic update — both keys in one setMeta call to avoid stale closure.
+	const removeType = ( slug ) => {
+		const latestMeta =
+			dataSelect( 'core/editor' )?.getEditedPostAttribute?.( 'meta' ) ||
+			meta ||
+			{};
+		const latestTypes = Array.isArray( latestMeta._pwseo_schema_types )
+			? latestMeta._pwseo_schema_types
+			: activeTypes;
+		const nextData = { ...( latestMeta._pwseo_schema_data || schemaData ) };
+		delete nextData[ slug ];
 		setMeta( {
-			...meta,
-			_pwseo_schema_types: newTypes,
-			_pwseo_schema_data: newData,
+			...latestMeta,
+			_pwseo_schema_types: latestTypes.filter( ( t ) => t !== slug ),
+			_pwseo_schema_data: nextData,
 		} );
 	};
 
-	const addType = ( typeSlug ) => {
-		if ( typeSlug && ! activeTypes.includes( typeSlug ) ) {
-			updateMeta( '_pwseo_schema_types', [ ...activeTypes, typeSlug ] );
-		}
+	const authorLabels = {
+		'Author Name': __( 'Author Name', 'presswow-seo' ),
+		'Author URL': __( 'Author URL', 'presswow-seo' ),
+		'Author Image URL': __( 'Author Image URL', 'presswow-seo' ),
 	};
-
-	// Types available to add (enabled but not yet active).
-	const availableTypes = typeKeys.filter(
-		( t ) => ! activeTypes.includes( t )
-	);
-
-	// Author source (shared across all types).
-	const authorSources = window.pwseoSchema?.authorSources || {};
-	const authorSourceKeys = Object.keys( authorSources );
-	const authorSource = meta?._pwseo_schema_author_source || '';
-	const authorName = meta?._pwseo_schema_author_name || '';
-	const authorUrl = meta?._pwseo_schema_author_url || '';
-	const authorImage = meta?._pwseo_schema_author_image || '';
-
-	const authorSourceOptions = [
-		{ label: __( 'Default', 'presswow-seo' ), value: '' },
-		...authorSourceKeys.map( ( key ) => ( {
-			label: authorSources[ key ],
-			value: key,
-		} ) ),
-	];
 
 	return (
 		<>
-			<PanelBody
-				title={ __( 'Schema', 'presswow-seo' ) }
-				initialOpen={ true }
-			>
+			<PanelBody title={ __( 'Schema', 'presswow-seo' ) } initialOpen>
 				<VStack spacing={ 4 }>
-					{ authorSourceKeys.length > 0 && (
+					{ Object.keys( authorSources ).length > 0 && (
 						<VStack spacing={ 4 }>
 							<SelectControl
 								label={ __(
@@ -450,66 +335,35 @@ const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
 									'presswow-seo'
 								) }
 								value={ authorSource }
-								options={ authorSourceOptions }
-								onChange={ ( value ) =>
+								options={ toSelectOptions(
+									Object.entries( authorSources ),
+									__( 'Default', 'presswow-seo' )
+								) }
+								onChange={ ( v ) =>
 									updateMeta(
 										'_pwseo_schema_author_source',
-										value
+										v
 									)
 								}
 							/>
-							{ 'custom' === authorSource && (
-								<>
+							{ 'custom' === authorSource &&
+								AUTHOR_FIELDS.map( ( [ key, lbl, type ] ) => (
 									<TextControl
-										label={ __(
-											'Author Name',
-											'presswow-seo'
-										) }
-										value={ authorName }
-										onChange={ ( value ) =>
-											updateMeta(
-												'_pwseo_schema_author_name',
-												value
-											)
+										key={ key }
+										label={ authorLabels[ lbl ] }
+										value={ meta?.[ key ] || '' }
+										onChange={ ( v ) =>
+											updateMeta( key, v )
 										}
+										type={ type }
 									/>
-									<TextControl
-										label={ __(
-											'Author URL',
-											'presswow-seo'
-										) }
-										value={ authorUrl }
-										onChange={ ( value ) =>
-											updateMeta(
-												'_pwseo_schema_author_url',
-												value
-											)
-										}
-										type="url"
-									/>
-									<TextControl
-										label={ __(
-											'Author Image URL',
-											'presswow-seo'
-										) }
-										value={ authorImage }
-										onChange={ ( value ) =>
-											updateMeta(
-												'_pwseo_schema_author_image',
-												value
-											)
-										}
-										type="url"
-									/>
-								</>
-							) }
+								) ) }
 						</VStack>
 					) }
-
-					{ availableTypes.length > 0 && (
+					{ available.length > 0 && (
 						<SelectControl
 							label={
-								activeTypes.length > 0
+								activeTypes.length
 									? __(
 											'Add another schema type',
 											'presswow-seo'
@@ -517,19 +371,19 @@ const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
 									: __( 'Add schema type', 'presswow-seo' )
 							}
 							value=""
-							options={ [
-								{
-									label: __( 'Select\u2026', 'presswow-seo' ),
-									value: '',
-								},
-								...availableTypes.map( ( key ) => ( {
-									label: schemaConfig[ key ].label,
-									value: key,
-								} ) ),
-							] }
-							onChange={ ( value ) => {
-								if ( value ) {
-									addType( value );
+							options={ toSelectOptions(
+								available.map( ( k ) => [
+									k,
+									schemaConfig[ k ].label,
+								] ),
+								__( 'Select\u2026', 'presswow-seo' )
+							) }
+							onChange={ ( val ) => {
+								if ( val && ! activeTypes.includes( val ) ) {
+									updateMeta( '_pwseo_schema_types', [
+										...activeTypes,
+										val,
+									] );
 								}
 							} }
 						/>
@@ -537,29 +391,29 @@ const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
 				</VStack>
 			</PanelBody>
 
-			{ activeTypes.map( ( typeSlug ) => (
+			{ activeTypes.map( ( slug ) => (
 				<PanelBody
-					key={ typeSlug }
-					title={ schemaConfig[ typeSlug ].label }
-					initialOpen={ true }
+					key={ slug }
+					title={ schemaConfig[ slug ].label }
+					initialOpen
 				>
 					<VStack spacing={ 4 }>
 						<SchemaTypeFields
-							typeConfig={ schemaConfig[ typeSlug ] }
-							typeData={ schemaData[ typeSlug ] || {} }
-							onFieldChange={ ( fieldKey, value ) =>
-								updateTypeFieldData( typeSlug, fieldKey, value )
+							typeConfig={ schemaConfig[ slug ] }
+							typeData={ schemaData[ slug ] || {} }
+							onFieldChange={ ( k, v ) =>
+								updateField( slug, k, v )
 							}
 							wpDefaults={ wpDefaults }
 						/>
 						<Button
 							isDestructive
 							size="small"
-							onClick={ () => removeType( typeSlug ) }
+							onClick={ () => removeType( slug ) }
 						>
-							{ __( 'Remove', 'presswow-seo' ) +
-								' ' +
-								schemaConfig[ typeSlug ].label }
+							{ `${ __( 'Remove', 'presswow-seo' ) } ${
+								schemaConfig[ slug ].label
+							}` }
 						</Button>
 					</VStack>
 				</PanelBody>
@@ -568,103 +422,43 @@ const SchemaPanels = ( { meta, setMeta, updateMeta, postTitle } ) => {
 	);
 };
 
-/**
- * Get the PressWOW AI field button component if available.
- *
- * Returns null when presswow-ai is not active or has no API key.
- */
-const PwaiFieldButton = window.pwai?.FieldButton || null;
-
-/**
- * AI template paths from PHP config (only present when presswow-ai is active).
- */
-const aiTemplatePaths = window.pwseoSeoMeta?.aiTemplatePaths || null;
-
-/**
- * Inline helper row for field counters and optional AI actions.
- *
- * @param {Object}  props          Component props.
- * @param {unknown} props.action   Optional leading action.
- * @param {unknown} props.children Counter or help text.
- * @return {unknown} Field help row.
- */
-const FieldHelpRow = ( { action, children } ) => {
-	if ( ! action && ! children ) {
-		return undefined;
-	}
-
-	return (
-		<div
-			style={ {
-				display: 'inline-flex',
-				alignItems: 'center',
-				gap: 8,
-				flexWrap: 'wrap',
-				marginTop: 4,
-				fontSize: 12,
-			} }
-		>
-			{ action }
-			{ children }
-		</div>
-	);
-};
-
-/**
- * Fixed audience awareness options for editorial SEO metadata.
- */
-const audienceAwarenessOptions = [
+const AWARENESS_OPTIONS = [
 	{
 		value: 'problem-unaware',
 		label: __( 'Problem unaware', 'presswow-seo' ),
 	},
-	{
-		value: 'problem-aware',
-		label: __( 'Problem aware', 'presswow-seo' ),
-	},
-	{
-		value: 'solution-aware',
-		label: __( 'Solution aware', 'presswow-seo' ),
-	},
-	{
-		value: 'product-aware',
-		label: __( 'Product aware', 'presswow-seo' ),
-	},
+	{ value: 'problem-aware', label: __( 'Problem aware', 'presswow-seo' ) },
+	{ value: 'solution-aware', label: __( 'Solution aware', 'presswow-seo' ) },
+	{ value: 'product-aware', label: __( 'Product aware', 'presswow-seo' ) },
 ];
 
-/**
- * Audience options and settings URL from PHP config.
- */
-const audienceOptions = window.pwseoSeoMeta?.audiences || [];
-const audiencesSettingsUrl = window.pwseoSeoMeta?.audiencesSettingsUrl || '';
+const VISIBILITY_FIELDS = [
+	[
+		'_pwseo_noindex',
+		__( 'Hide this content from search engines', 'presswow-seo' ),
+	],
+	[
+		'_pwseo_nofollow',
+		__( 'Tell search engines not to follow links', 'presswow-seo' ),
+	],
+];
 
-/**
- * SEO Sidebar component.
- */
 const SeoSidebar = () => {
-	const postType = useSelect(
-		( select ) => select( 'core/editor' ).getCurrentPostType(),
+	const { postType, postId, postTitle } = useSelect(
+		( select ) => ( {
+			postType: select( 'core/editor' ).getCurrentPostType(),
+			postId: select( 'core/editor' ).getCurrentPostId(),
+			postTitle:
+				select( 'core/editor' ).getEditedPostAttribute( 'title' ),
+		} ),
 		[]
 	);
-
-	const postId = useSelect(
-		( select ) => select( 'core/editor' ).getCurrentPostId(),
-		[]
-	);
-
-	const postTitle = useSelect(
-		( select ) => select( 'core/editor' ).getEditedPostAttribute( 'title' ),
-		[]
-	);
-
 	const [ meta, setMeta ] = useEntityProp( 'postType', postType, 'meta' );
 
 	const title = meta?._pwseo_title || '';
 	const keywords = meta?._pwseo_keywords || '';
 	const description = meta?._pwseo_description || '';
-	const noindex = meta?._pwseo_noindex || false;
-	const nofollow = meta?._pwseo_nofollow || false;
-	const audienceAwareness = Array.isArray( meta?._pwseo_audience_awareness )
+	const awareness = Array.isArray( meta?._pwseo_audience_awareness )
 		? meta._pwseo_audience_awareness
 		: [];
 	const selectedAudiences = Array.isArray( meta?._pwseo_audiences )
@@ -672,81 +466,62 @@ const SeoSidebar = () => {
 		: [];
 
 	const updateMeta = ( key, value ) => {
-		const latestMeta =
+		const latest =
 			dataSelect( 'core/editor' )?.getEditedPostAttribute?.( 'meta' ) ||
 			meta ||
 			{};
-
-		setMeta( { ...latestMeta, [ key ]: value } );
+		setMeta( { ...latest, [ key ]: value } );
 	};
 
-	const toggleAudienceAwareness = ( value, checked ) => {
-		let next = audienceAwareness.filter( ( item ) => item !== value );
-		if ( checked ) {
-			next = audienceAwareness.includes( value )
-				? audienceAwareness
-				: [ ...audienceAwareness, value ];
-		}
-
-		updateMeta( '_pwseo_audience_awareness', next );
-	};
-
-	const toggleAudience = ( audienceId, checked ) => {
-		const next = checked
-			? [ ...new Set( [ ...selectedAudiences, audienceId ] ) ]
-			: [
-					...new Set(
-						selectedAudiences.filter( ( id ) => id !== audienceId )
-					),
-				];
-		updateMeta( '_pwseo_audiences', next );
-	};
-
-	const renderAiButton = ( templatePath, metaKey ) => {
-		if ( ! PwaiFieldButton || ! templatePath ) {
-			return null;
-		}
-
-		return (
-			<PwaiFieldButton
-				postId={ postId }
-				templatePath={ templatePath }
-				onGenerated={ ( value ) => updateMeta( metaKey, value ) }
-			/>
+	const toggleArrayMeta = ( key, list ) => ( item, checked ) =>
+		updateMeta(
+			key,
+			checked
+				? [ ...new Set( [ ...list, item ] ) ]
+				: list.filter( ( x ) => x !== item )
 		);
-	};
 
-	// Title character counter (accounts for suffix like " | Site Name").
-	const titleSuffixLen = window.pwseoSeoMeta?.titleSuffixLength || 0;
-	const effectiveTitle = title || postTitle || '';
-	const titleTotal = effectiveTitle.length + titleSuffixLen;
-	let titleColor = '#d63638';
-	if ( titleTotal < 50 && titleTotal !== titleSuffixLen ) {
-		titleColor = '#dba617';
-	} else if ( titleTotal >= 50 && titleTotal <= 60 ) {
-		titleColor = '#00a32a';
-	}
+	const suffixLen = window.pwseoSeoMeta?.titleSuffixLength || 0;
+	const titleLen = ( title || postTitle || '' ).length + suffixLen;
+	const kwCount = keywords.split( ',' ).filter( ( k ) => k.trim() ).length;
 
-	// Keyword phrase counter.
-	const keywordCount = keywords
-		.split( ',' )
-		.map( ( keyword ) => keyword.trim() )
-		.filter( Boolean ).length;
-	let keywordColor = '#d63638';
-	if ( keywordCount > 0 && keywordCount < 5 ) {
-		keywordColor = '#dba617';
-	} else if ( keywordCount >= 5 && keywordCount <= 8 ) {
-		keywordColor = '#00a32a';
-	}
-
-	// Description character counter.
-	const descCount = description.length;
-	let descColor = '#d63638';
-	if ( descCount > 0 && descCount < 120 ) {
-		descColor = '#dba617';
-	} else if ( descCount >= 120 && descCount <= 160 ) {
-		descColor = '#00a32a';
-	}
+	const contentFields = [
+		{
+			key: '_pwseo_title',
+			Control: TextControl,
+			label: __( 'Title', 'presswow-seo' ),
+			value: title,
+			placeholder: postTitle || '',
+			templatePath: aiTemplatePaths?.title,
+			count: titleLen,
+			min: 50,
+			max: 60,
+			isEmpty: titleLen === suffixLen,
+			counterLabel: `${ titleLen }/60`,
+		},
+		{
+			key: '_pwseo_keywords',
+			label: __( 'Keywords', 'presswow-seo' ),
+			value: keywords,
+			rows: 2,
+			templatePath: aiTemplatePaths?.keywords,
+			count: kwCount,
+			min: 5,
+			max: 8,
+			counterLabel: `${ kwCount }/8 ${ __( 'phrases', 'presswow-seo' ) }`,
+		},
+		{
+			key: '_pwseo_description',
+			label: __( 'Description', 'presswow-seo' ),
+			value: description,
+			rows: 4,
+			templatePath: aiTemplatePaths?.description,
+			count: description.length,
+			min: 120,
+			max: 160,
+			counterLabel: `${ description.length }/160`,
+		},
+	];
 
 	return (
 		<PluginSidebar
@@ -754,173 +529,77 @@ const SeoSidebar = () => {
 			title={ __( 'SEO', 'presswow-seo' ) }
 			icon={ <SeoIcon /> }
 		>
-			<PanelBody
-				title={ __( 'Content', 'presswow-seo' ) }
-				initialOpen={ true }
-			>
+			<PanelBody title={ __( 'Content', 'presswow-seo' ) } initialOpen>
 				<VStack spacing={ 4 }>
-					<div>
-						<TextControl
-							label={ __( 'Title', 'presswow-seo' ) }
-							value={ title }
-							onChange={ ( value ) =>
-								updateMeta( '_pwseo_title', value )
-							}
-							placeholder={ postTitle || '' }
+					{ contentFields.map( ( { key, ...props } ) => (
+						<CounterField
+							key={ key }
+							postId={ postId }
+							onChange={ ( val ) => updateMeta( key, val ) }
+							{ ...props }
 						/>
-						<FieldHelpRow
-							action={ renderAiButton(
-								aiTemplatePaths?.title,
-								'_pwseo_title'
-							) }
-						>
-							<span style={ { color: titleColor } }>
-								{ titleTotal + '/60' }
-							</span>
-						</FieldHelpRow>
-					</div>
-					<div>
-						<TextareaControl
-							label={ __( 'Keywords', 'presswow-seo' ) }
-							value={ keywords }
-							onChange={ ( value ) =>
-								updateMeta( '_pwseo_keywords', value )
-							}
-							rows={ 2 }
-						/>
-						<FieldHelpRow
-							action={ renderAiButton(
-								aiTemplatePaths?.keywords,
-								'_pwseo_keywords'
-							) }
-						>
-							<span style={ { color: keywordColor } }>
-								{ keywordCount +
-									'/8 ' +
-									__( 'phrases', 'presswow-seo' ) }
-							</span>
-						</FieldHelpRow>
-					</div>
-					<div>
-						<TextareaControl
-							label={ __( 'Description', 'presswow-seo' ) }
-							value={ description }
-							onChange={ ( value ) =>
-								updateMeta( '_pwseo_description', value )
-							}
-							rows={ 4 }
-						/>
-						<FieldHelpRow
-							action={ renderAiButton(
-								aiTemplatePaths?.description,
-								'_pwseo_description'
-							) }
-						>
-							<span style={ { color: descColor } }>
-								{ descCount + '/160' }
-							</span>
-						</FieldHelpRow>
-					</div>
+					) ) }
 				</VStack>
 			</PanelBody>
+
 			<SchemaPanels
 				meta={ meta }
 				setMeta={ setMeta }
 				updateMeta={ updateMeta }
 				postTitle={ postTitle }
 			/>
-			<PanelBody
-				title={ __( 'Audiences', 'presswow-seo' ) }
-				initialOpen={ true }
-			>
+
+			<PanelBody title={ __( 'Audiences', 'presswow-seo' ) } initialOpen>
 				<VStack spacing={ 4 }>
 					{ audienceOptions.length > 0 ? (
-						<VStack spacing={ 2 }>
-							{ audienceOptions.map( ( audience ) => (
-								<CheckboxControl
-									key={ audience.id }
-									label={ audience.name }
-									checked={ selectedAudiences.includes(
-										audience.id
-									) }
-									onChange={ ( checked ) =>
-										toggleAudience( audience.id, checked )
-									}
-								/>
-							) ) }
-						</VStack>
-					) : (
-						<p>
-							{ __( 'No audiences yet.', 'presswow-seo' ) }
-							{ audiencesSettingsUrl && (
-								<>
-									{ ' ' }
-									<a href={ audiencesSettingsUrl }>
-										{ __(
-											'Create them in Settings > Audiences.',
-											'presswow-seo'
-										) }
-									</a>
-								</>
+						<CheckboxGroup
+							options={ audienceOptions }
+							selected={ selectedAudiences }
+							onToggle={ toggleArrayMeta(
+								'_pwseo_audiences',
+								selectedAudiences
 							) }
-						</p>
+						/>
+					) : (
+						<EmptyLinkNotice
+							text={ __( 'No audiences yet.', 'presswow-seo' ) }
+							url={ audiencesSettingsUrl }
+							linkText={ __(
+								'Create them in Settings > Audiences.',
+								'presswow-seo'
+							) }
+						/>
 					) }
 					<div>
 						<p style={ { fontWeight: 600, marginBottom: 8 } }>
 							{ __( 'Audience awareness', 'presswow-seo' ) }
 						</p>
-						<VStack spacing={ 2 }>
-							{ audienceAwarenessOptions.map( ( option ) => (
-								<CheckboxControl
-									key={ option.value }
-									label={ option.label }
-									checked={ audienceAwareness.includes(
-										option.value
-									) }
-									onChange={ ( checked ) =>
-										toggleAudienceAwareness(
-											option.value,
-											checked
-										)
-									}
-								/>
-							) ) }
-						</VStack>
+						<CheckboxGroup
+							options={ AWARENESS_OPTIONS }
+							selected={ awareness }
+							onToggle={ toggleArrayMeta(
+								'_pwseo_audience_awareness',
+								awareness
+							) }
+						/>
 					</div>
 				</VStack>
 			</PanelBody>
-			<PanelBody
-				title={ __( 'Visibility', 'presswow-seo' ) }
-				initialOpen={ true }
-			>
+
+			<PanelBody title={ __( 'Visibility', 'presswow-seo' ) } initialOpen>
 				<VStack spacing={ 4 }>
-					<CheckboxControl
-						label={ __(
-							'Hide this content from search engines',
-							'presswow-seo'
-						) }
-						checked={ noindex }
-						onChange={ ( value ) =>
-							updateMeta( '_pwseo_noindex', value )
-						}
-					/>
-					<CheckboxControl
-						label={ __(
-							'Tell search engines not to follow links',
-							'presswow-seo'
-						) }
-						checked={ nofollow }
-						onChange={ ( value ) =>
-							updateMeta( '_pwseo_nofollow', value )
-						}
-					/>
+					{ VISIBILITY_FIELDS.map( ( [ key, label ] ) => (
+						<CheckboxControl
+							key={ key }
+							label={ label }
+							checked={ Boolean( meta?.[ key ] ) }
+							onChange={ ( val ) => updateMeta( key, val ) }
+						/>
+					) ) }
 				</VStack>
 			</PanelBody>
 		</PluginSidebar>
 	);
 };
 
-registerPlugin( 'pwseo-sidebar', {
-	render: SeoSidebar,
-	icon: SeoIcon,
-} );
+registerPlugin( 'pwseo-sidebar', { render: SeoSidebar, icon: SeoIcon } );

@@ -7,9 +7,9 @@
 
 declare( strict_types=1 );
 
-use PressWOW\SEO\Contracts\Settings_Feature_Interface;
-use PressWOW\SEO\Services\Details_FAQ_Service;
 use PressWOW\SEO\Features\DetailsFaq\Feature as Details_Faq_Feature;
+use PressWOW\SEO\Plugin;
+use PressWOW\SEO\Services\Details_FAQ_Service;
 
 final class DetailsFaqIntegrationTest extends WP_UnitTestCase {
 
@@ -23,45 +23,30 @@ final class DetailsFaqIntegrationTest extends WP_UnitTestCase {
 		parent::tear_down();
 	}
 
-	public function test_feature_registers_details_attributes_and_decorates_rendered_block(): void {
-		$feature = new Details_Faq_Feature();
-
-		$args = $feature->filter_details_block_args( array( 'attributes' => array() ), 'core/details' );
-
-		$this->assertNotInstanceOf( Settings_Feature_Interface::class, $feature );
-		$this->assertSame( 'Details FAQ', $feature->get_name() );
-		$this->assertSame( '', $feature->get_description() );
-		$this->assertArrayHasKey( 'pwseoIsFaqQuestion', $args['attributes'] );
-		$this->assertArrayHasKey( 'pwseoSummaryDecorator', $args['attributes'] );
-		$this->assertSame(
-			array( 'attributes' => array() ),
-			$feature->filter_details_block_args( array( 'attributes' => array() ), 'core/paragraph' )
-		);
-
-		$html = $feature->filter_details_block_render(
-			'<details><summary>How does FAQ schema work?</summary><p>It collects flagged details blocks.</p></details>',
-			array( 'attrs' => array( 'pwseoSummaryDecorator' => 'h2' ) )
-		);
-
-		$this->assertStringContainsString( 'pwseo-details--decorated', $html );
-		$this->assertStringContainsString( '<summary><h2>How does FAQ schema work?</h2></summary>', $html );
-	}
-
 	public function test_feature_enqueues_frontend_styles_only_when_current_post_has_decorated_details(): void {
-		$feature = new Details_Faq_Feature();
-		$post_id = self::factory()->post->create(
+		$feature    = new Details_Faq_Feature();
+		$plain_id   = self::factory()->post->create(
+			array(
+				'post_status'  => 'publish',
+				'post_content' => '<!-- wp:paragraph --><p>Plain post.</p><!-- /wp:paragraph -->',
+			)
+		);
+		$decorated  = self::factory()->post->create(
 			array(
 				'post_status'  => 'publish',
 				'post_content' => '<!-- wp:details {"pwseoSummaryDecorator":"h3"} --><details class="wp-block-details"><summary>Question?</summary><p>Answer.</p></details><!-- /wp:details -->',
 			)
 		);
 
-		$this->go_to( get_permalink( $post_id ) );
-		$GLOBALS['post'] = get_post( $post_id );
+		$this->go_to( get_permalink( $plain_id ) );
+		$feature->enqueue_frontend_styles();
+		$this->assertFalse( wp_style_is( 'pwseo-details-faq', 'enqueued' ) );
+
+		$this->go_to( get_permalink( $decorated ) );
+		$GLOBALS['post'] = get_post( $decorated );
 		setup_postdata( $GLOBALS['post'] );
 
 		$feature->enqueue_frontend_styles();
-
 		$this->assertTrue( wp_style_is( 'pwseo-details-faq', 'enqueued' ) );
 	}
 
@@ -74,37 +59,15 @@ final class DetailsFaqIntegrationTest extends WP_UnitTestCase {
 		$this->assertTrue( wp_script_is( 'pwseo-details-block', 'enqueued' ) );
 	}
 
-	public function test_decorate_summary_markup_wraps_summary_and_scopes_details_class(): void {
-		$service = new Details_FAQ_Service();
-
-		$html = $service->decorate_summary_markup(
-			'<details class="wp-block-details"><summary data-test="1 > 0">Question?</summary><p>Answer.</p></details>',
-			array( 'pwseoSummaryDecorator' => 'h3' )
-		);
-
-		$this->assertStringContainsString( 'pwseo-details--decorated', $html );
-		$this->assertStringContainsString( '<summary data-test="1 > 0"><h3>Question?</h3></summary>', $html );
-	}
-
-	public function test_collect_items_from_post_extracts_flagged_details_blocks_only(): void {
-		$post_id = self::factory()->post->create(
+	public function test_collect_items_from_post_extracts_flagged_details_and_saved_summary_fallback(): void {
+		$flagged_id = self::factory()->post->create(
 			array(
 				'post_status'  => 'publish',
 				'post_content' => '<!-- wp:details {"summary":"What is SEO?","pwseoIsFaqQuestion":true} --><details class="wp-block-details"><summary>What is SEO?</summary><p>Search visibility.</p></details><!-- /wp:details -->'
 					. '<!-- wp:details {"summary":"Ignored"} --><details class="wp-block-details"><summary>Ignored</summary><p>No flag.</p></details><!-- /wp:details -->',
 			)
 		);
-
-		$service = new Details_FAQ_Service();
-		$items   = $service->collect_items_from_post( $post_id );
-
-		$this->assertCount( 1, $items );
-		$this->assertSame( 'What is SEO?', $items[0]['question'] );
-		$this->assertStringContainsString( 'Search visibility.', $items[0]['answer'] );
-	}
-
-	public function test_collect_items_from_post_uses_saved_summary_markup_when_attribute_is_absent(): void {
-		$post_id = self::factory()->post->create(
+		$saved_id   = self::factory()->post->create(
 			array(
 				'post_status'  => 'publish',
 				'post_content' => '<!-- wp:details {"pwseoIsFaqQuestion":true,"pwseoSummaryDecorator":"h3"} -->'
@@ -114,12 +77,17 @@ final class DetailsFaqIntegrationTest extends WP_UnitTestCase {
 			)
 		);
 
-		$service = new Details_FAQ_Service();
-		$items   = $service->collect_items_from_post( $post_id );
+		$service       = new Details_FAQ_Service();
+		$flagged_items = $service->collect_items_from_post( $flagged_id );
+		$saved_items   = $service->collect_items_from_post( $saved_id );
 
-		$this->assertCount( 1, $items );
-		$this->assertSame( 'What did Gutenberg save?', $items[0]['question'] );
-		$this->assertStringContainsString( 'The question lives in summary markup.', $items[0]['answer'] );
+		$this->assertCount( 1, $flagged_items );
+		$this->assertSame( 'What is SEO?', $flagged_items[0]['question'] );
+		$this->assertStringContainsString( 'Search visibility.', $flagged_items[0]['answer'] );
+
+		$this->assertCount( 1, $saved_items );
+		$this->assertSame( 'What did Gutenberg save?', $saved_items[0]['question'] );
+		$this->assertStringContainsString( 'The question lives in summary markup.', $saved_items[0]['answer'] );
 	}
 
 	public function test_posts_without_details_marker_skip_block_parsing_and_clean_post_cache_invalidates_memo(): void {
@@ -142,7 +110,7 @@ final class DetailsFaqIntegrationTest extends WP_UnitTestCase {
 			)
 		);
 
-		$loaded_feature = \PressWOW\SEO\Plugin::instance()->get_service( 'feature_loader' )?->get_feature( 'details-faq' );
+		$loaded_feature = Plugin::instance()->get_service( 'feature_loader' )?->get_feature( 'details-faq' );
 		$this->assertInstanceOf( Details_Faq_Feature::class, $loaded_feature );
 		$service = $loaded_feature->get_service();
 

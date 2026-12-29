@@ -5,7 +5,7 @@
  * @package PressWOW\SEO\Abilities
  */
 
-declare( strict_types = 1 );
+declare( strict_types=1 );
 
 namespace PressWOW\SEO\Abilities;
 
@@ -23,27 +23,27 @@ final class Abilities_Registrar {
 
 	public const CATEGORY = 'presswow-seo';
 
+	private const READONLY_META = array(
+		'annotations'  => array(
+			'readonly'    => true,
+			'destructive' => false,
+			'idempotent'  => true,
+		),
+		'public'       => true,
+		'show_in_rest' => true,
+	);
+
 	public function __construct(
 		private Settings_Repository $settings,
 		private Title_Resolver $title_resolver,
 		private Indexability_Policy $indexability_policy,
 	) {}
 
-	/**
-	 * Register Abilities API hooks.
-	 *
-	 * @return void
-	 */
 	public function register_hooks(): void {
 		add_action( 'wp_abilities_api_categories_init', array( $this, 'register_categories' ) );
 		add_action( 'wp_abilities_api_init', array( $this, 'register_abilities' ) );
 	}
 
-	/**
-	 * Register the PressWOW SEO ability category.
-	 *
-	 * @return void
-	 */
 	public function register_categories(): void {
 		wp_register_ability_category(
 			self::CATEGORY,
@@ -54,19 +54,21 @@ final class Abilities_Registrar {
 		);
 	}
 
-	/**
-	 * Register PressWOW SEO abilities.
-	 *
-	 * @return void
-	 */
 	public function register_abilities(): void {
+		$shared = array(
+			'category'              => self::CATEGORY,
+			'permission_callback'   => array( $this, 'can_read_post' ),
+			'required_capabilities' => array( 'edit_posts' ),
+			'meta'                  => self::READONLY_META,
+		);
+
 		wp_register_ability(
 			'presswow-seo/get-post-seo',
-			array(
-				'label'                 => __( 'Get Post SEO', 'presswow-seo' ),
-				'description'           => __( 'Returns resolved SEO title, meta description, robots directives, indexability, and cornerstone status for a post.', 'presswow-seo' ),
-				'category'              => self::CATEGORY,
-				'input_schema'          => array(
+			$shared + array(
+				'label'            => __( 'Get Post SEO', 'presswow-seo' ),
+				'description'      => __( 'Returns resolved SEO title, meta description, robots directives, indexability, and cornerstone status for a post.', 'presswow-seo' ),
+				'execute_callback' => array( $this, 'execute_get_post_seo' ),
+				'input_schema'     => array(
 					'type'                 => 'object',
 					'required'             => array( 'post_id' ),
 					'additionalProperties' => false,
@@ -78,7 +80,7 @@ final class Abilities_Registrar {
 						),
 					),
 				),
-				'output_schema'         => array(
+				'output_schema'    => array(
 					'type'                 => 'object',
 					'additionalProperties' => false,
 					'properties'           => array(
@@ -93,28 +95,16 @@ final class Abilities_Registrar {
 						'permalink'        => array( 'type' => 'string' ),
 					),
 				),
-				'execute_callback'      => array( $this, 'execute_get_post_seo' ),
-				'permission_callback'   => array( $this, 'can_read_post' ),
-				'required_capabilities' => array( 'edit_posts' ),
-				'meta'                  => array(
-					'annotations'  => array(
-						'readonly'    => true,
-						'destructive' => false,
-						'idempotent'  => true,
-					),
-					'public'       => true,
-					'show_in_rest' => true,
-				),
 			)
 		);
 
 		wp_register_ability(
 			'presswow-seo/get-indexability',
-			array(
-				'label'                 => __( 'Get Indexability', 'presswow-seo' ),
-				'description'           => __( 'Resolves indexability for a post, a post type, or the global SEO default.', 'presswow-seo' ),
-				'category'              => self::CATEGORY,
-				'input_schema'          => array(
+			$shared + array(
+				'label'            => __( 'Get Indexability', 'presswow-seo' ),
+				'description'      => __( 'Resolves indexability for a post, a post type, or the global SEO default.', 'presswow-seo' ),
+				'execute_callback' => array( $this, 'execute_get_indexability' ),
+				'input_schema'     => array(
 					'type'                 => 'object',
 					'additionalProperties' => false,
 					'properties'           => array(
@@ -130,7 +120,7 @@ final class Abilities_Registrar {
 						),
 					),
 				),
-				'output_schema'         => array(
+				'output_schema'    => array(
 					'type'                 => 'object',
 					'additionalProperties' => false,
 					'properties'           => array(
@@ -144,97 +134,53 @@ final class Abilities_Registrar {
 						'global_noindex' => array( 'type' => 'boolean' ),
 					),
 				),
-				'execute_callback'      => array( $this, 'execute_get_indexability' ),
-				'permission_callback'   => array( $this, 'can_read_post' ),
-				'required_capabilities' => array( 'edit_posts' ),
-				'meta'                  => array(
-					'annotations'  => array(
-						'readonly'    => true,
-						'destructive' => false,
-						'idempotent'  => true,
-					),
-					'public'       => true,
-					'show_in_rest' => true,
-				),
 			)
 		);
 	}
 
-	/**
-	 * Enforce per-post capability when a target post exists.
-	 *
-	 * @param mixed $input Validated ability input.
-	 * @return bool
-	 */
 	public function can_read_post( mixed $input = null ): bool {
 		if ( ! is_array( $input ) || ! isset( $input['post_id'] ) ) {
 			return true;
 		}
 
-		$post = get_post( absint( $input['post_id'] ) );
-		if ( ! $post instanceof WP_Post ) {
-			return true;
-		}
+		$post_id = is_scalar( $input['post_id'] ) ? absint( $input['post_id'] ) : 0;
+		$post    = $post_id > 0 ? get_post( $post_id ) : null;
 
-		return current_user_can( 'edit_post', $post->ID );
+		return ! $post instanceof WP_Post || current_user_can( 'edit_post', $post->ID );
 	}
 
-	/**
-	 * Execute the presswow-seo/get-post-seo ability.
-	 *
-	 * @param mixed $input Ability input.
-	 * @return array<string, mixed>|WP_Error
-	 */
+	/** @return array<string, mixed>|WP_Error */
 	public function execute_get_post_seo( mixed $input = array() ): array|WP_Error {
-		$input   = is_array( $input ) ? $input : array();
-		$post_id = is_scalar( $input['post_id'] ?? null ) ? absint( $input['post_id'] ) : 0;
-		$post    = 0 < $post_id ? get_post( $post_id ) : null;
-		if ( ! $post instanceof WP_Post ) {
-			return new WP_Error(
-				'pwseo_post_not_found',
-				__( 'The requested post was not found.', 'presswow-seo' ),
-				array( 'status' => 404 )
-			);
+		$input = is_array( $input ) ? $input : array();
+		$post  = $this->resolve_post_or_404( $input['post_id'] ?? 0 );
+		if ( is_wp_error( $post ) ) {
+			return $post;
 		}
 
-		$meta_title       = (string) get_post_meta( $post->ID, '_pwseo_title', true );
-		$meta_description = (string) get_post_meta( $post->ID, '_pwseo_description', true );
-		$noindex          = ! $this->indexability_policy->is_indexable( $post );
-		$nofollow         = $this->indexability_policy->is_nofollow( $post );
-		$is_cornerstone   = taxonomy_exists( Cornerstone_Feature::TAXONOMY )
-		&& has_term( '', Cornerstone_Feature::TAXONOMY, $post );
+		$noindex = ! $this->indexability_policy->is_indexable( $post );
 
 		return array(
 			'post_id'          => $post->ID,
 			'seo_title'        => $this->title_resolver->resolve( $post->ID, 'title' ),
-			'meta_title'       => $meta_title,
-			'meta_description' => $meta_description,
+			'meta_title'       => (string) get_post_meta( $post->ID, '_pwseo_title', true ),
+			'meta_description' => (string) get_post_meta( $post->ID, '_pwseo_description', true ),
 			'noindex'          => $noindex,
-			'nofollow'         => $nofollow,
+			'nofollow'         => $this->indexability_policy->is_nofollow( $post ),
 			'indexable'        => ! $noindex,
-			'is_cornerstone'   => $is_cornerstone,
+			'is_cornerstone'   => taxonomy_exists( Cornerstone_Feature::TAXONOMY ) && has_term( '', Cornerstone_Feature::TAXONOMY, $post ),
 			'permalink'        => (string) get_permalink( $post ),
 		);
 	}
 
-	/**
-	 * Execute the presswow-seo/get-indexability ability.
-	 *
-	 * @param mixed $input Ability input.
-	 * @return array<string, mixed>|WP_Error
-	 */
+	/** @return array<string, mixed>|WP_Error */
 	public function execute_get_indexability( mixed $input = array() ): array|WP_Error {
 		$input          = is_array( $input ) ? $input : array();
 		$global_noindex = $this->settings->bool( 'pwseo_robots_global_noindex' );
 
 		if ( isset( $input['post_id'] ) ) {
-			$post = get_post( absint( $input['post_id'] ) );
-			if ( ! $post instanceof WP_Post ) {
-				return new WP_Error(
-					'pwseo_post_not_found',
-					__( 'The requested post was not found.', 'presswow-seo' ),
-					array( 'status' => 404 )
-				);
+			$post = $this->resolve_post_or_404( $input['post_id'] );
+			if ( is_wp_error( $post ) ) {
+				return $post;
 			}
 
 			return array(
@@ -249,11 +195,7 @@ final class Abilities_Registrar {
 		if ( isset( $input['post_type'] ) && is_string( $input['post_type'] ) ) {
 			$post_type = sanitize_key( $input['post_type'] );
 			if ( '' === $post_type || ! post_type_exists( $post_type ) ) {
-				return new WP_Error(
-					'pwseo_post_type_not_found',
-					__( 'The requested post type was not found.', 'presswow-seo' ),
-					array( 'status' => 404 )
-				);
+				return new WP_Error( 'pwseo_post_type_not_found', __( 'The requested post type was not found.', 'presswow-seo' ), array( 'status' => 404 ) );
 			}
 
 			return array(
@@ -272,5 +214,14 @@ final class Abilities_Registrar {
 			'post_type'      => null,
 			'global_noindex' => $global_noindex,
 		);
+	}
+
+	private function resolve_post_or_404( mixed $raw_post_id ): WP_Post|WP_Error {
+		$post_id = is_scalar( $raw_post_id ) ? absint( $raw_post_id ) : 0;
+		$post    = $post_id > 0 ? get_post( $post_id ) : null;
+
+		return $post instanceof WP_Post
+		? $post
+		: new WP_Error( 'pwseo_post_not_found', __( 'The requested post was not found.', 'presswow-seo' ), array( 'status' => 404 ) );
 	}
 }

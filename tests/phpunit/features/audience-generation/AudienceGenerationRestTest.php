@@ -115,4 +115,35 @@ final class AudienceGenerationRestTest extends WP_UnitTestCase {
 		$this->assertTrue( $data['progress']['is_complete'] );
 		$this->assertSame( 'failed', $data['latest_rows'][0]['status'] );
 	}
+
+	public function test_audience_generation_returns_400_404_and_409_error_contracts(): void {
+		$admin_id = self::factory()->user->create( array( 'role' => 'administrator' ) );
+		wp_set_current_user( $admin_id );
+		$post = static function ( string $token ): WP_REST_Response {
+			$req = new WP_REST_Request( 'POST', '/pwseo/v1/audience-generation/step' );
+			$req->set_body_params( array( 'token' => $token ) );
+			return rest_do_request( $req );
+		};
+
+		foreach ( array( '', '   ' ) as $blank ) {
+			$this->assertSame( 400, $post( $blank )->get_status() );
+		}
+		$missing = $post( 'missing-run-token' );
+		$this->assertSame( 404, $missing->get_status() );
+		$this->assertSame( 'pwseo_run_not_found', $missing->get_data()['code'] );
+
+		$manager = Plugin::instance()->get_service( 'audience_generation_run_manager' );
+		$this->assertInstanceOf( Audience_Generation_Run_Manager::class, $manager );
+		$run      = $manager->create_run( array( 'requested' => 1, 'user_id' => $admin_id ) );
+		$lock_key = 'pwseo_audience_run_lock_' . $run['token'];
+		update_option( $lock_key, time() + 300, false );
+		try {
+			$locked = $post( $run['token'] );
+			$this->assertSame( 409, $locked->get_status() );
+			$this->assertSame( 'pwseo_run_locked', $locked->get_data()['code'] );
+		} finally {
+			delete_option( $lock_key );
+			$manager->delete_run( $run['token'] );
+		}
+	}
 }

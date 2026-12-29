@@ -14,33 +14,42 @@ namespace PressWOW\SEO\Audit;
  */
 final class Audit_Result {
 
-	/**
-	 * Status constants.
-	 */
 	public const STATUS_GREEN   = 'green';
 	public const STATUS_YELLOW  = 'yellow';
 	public const STATUS_RED     = 'red';
 	public const STATUS_HIDDEN  = 'hidden';
 	public const STATUS_RUNNING = 'running';
 
-	/**
-	 * Constructor.
-	 *
-	 * @param string $status One of green, yellow, red, hidden, running.
-	 * @param string $html   HTML output with details.
-	 */
+	private const SEVERITY = array(
+		self::STATUS_GREEN  => 0,
+		self::STATUS_YELLOW => 1,
+		self::STATUS_RED    => 2,
+	);
+
 	public function __construct(
 		public readonly string $status,
 		public readonly string $html,
 	) {}
 
-	/**
-	 * Get the numeric score for this result.
-	 *
-	 * Hidden and running statuses do not contribute to the score.
-	 *
-	 * @return int|null 100 for green, 50 for yellow, 0 for red, null for hidden/running.
-	 */
+	public static function worst( string ...$statuses ): string {
+		$worst        = self::STATUS_GREEN;
+		$worst_weight = 0;
+
+		foreach ( $statuses as $status ) {
+			$weight = self::SEVERITY[ $status ] ?? 0;
+			if ( $weight > $worst_weight ) {
+				$worst        = $status;
+				$worst_weight = $weight;
+			}
+		}
+
+		return $worst;
+	}
+
+	public static function from_counts( int $errors, int $warnings ): string {
+		return $errors > 0 ? self::STATUS_RED : ( $warnings > 0 ? self::STATUS_YELLOW : self::STATUS_GREEN );
+	}
+
 	public function get_score(): ?int {
 		return match ( $this->status ) {
 			self::STATUS_GREEN  => 100,
@@ -51,9 +60,7 @@ final class Audit_Result {
 	}
 
 	/**
-	 * Convert to array for JSON response.
-	 *
-	 * @return array<string, mixed>
+	 * @return array{status: string, html: string, score: int|null}
 	 */
 	public function to_array(): array {
 		return array(

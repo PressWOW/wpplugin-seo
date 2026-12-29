@@ -21,9 +21,13 @@ describe( 'PressWOW SEO settings page script', () => {
 		window.history.pushState( {}, '', '/' );
 	} );
 
-	it( 'adds and removes social profile fields without string-injecting markup', () => {
+	it( 'adds and removes social profile fields safely via textContent', () => {
+		const unsafeLabel = 'LinkedIn <img src=x onerror=1>';
 		document.body.innerHTML = `
-			<div class="pwseo-social-profiles" data-platforms='{"linkedin":"LinkedIn","x":"X"}'>
+			<div class="pwseo-social-profiles" data-platforms='${ JSON.stringify( {
+				linkedin: unsafeLabel,
+				x: 'X',
+			} ) }'>
 				<div class="pwseo-social-profiles__list"></div>
 				<div class="pwseo-social-profiles__add">
 					<select class="pwseo-social-profiles__select">
@@ -53,7 +57,8 @@ describe( 'PressWOW SEO settings page script', () => {
 		expect( item ).not.toBeNull();
 		expect(
 			item.querySelector( '.pwseo-social-profiles__label' ).textContent
-		).toBe( 'LinkedIn' );
+		).toBe( unsafeLabel );
+		expect( item.querySelector( 'img' ) ).toBeNull();
 		expect( item.querySelector( 'input' ).name ).toBe(
 			'pwseo_social[linkedin]'
 		);
@@ -66,11 +71,84 @@ describe( 'PressWOW SEO settings page script', () => {
 		).toBeNull();
 		expect(
 			select.querySelector( 'option[value="linkedin"]' ).textContent
-		).toBe( 'LinkedIn' );
+		).toBe( unsafeLabel );
+		expect( select.querySelector( 'img' ) ).toBeNull();
 		expect(
 			container.querySelector( '.pwseo-social-profiles__add' ).style
 				.display
 		).toBe( '' );
+	} );
+
+	it( 'restores the option and shows the add controls when removing a profile after all platforms are saved', () => {
+		const platforms = {
+			facebook: 'Facebook',
+			instagram: 'Instagram',
+			x: 'X (Twitter)',
+			linkedin: 'LinkedIn',
+			youtube: 'YouTube',
+			tiktok: 'TikTok',
+			pinterest: 'Pinterest',
+			github: 'GitHub',
+			mastodon: 'Mastodon',
+			substack: 'Substack',
+		};
+		const savedRows = Object.entries( platforms )
+			.map(
+				( [ key, label ] ) => `
+					<div class="pwseo-social-profiles__item" data-platform="${ key }">
+						<span class="pwseo-social-profiles__label">${ label }</span>
+						<input type="url" name="pwseo_social[${ key }]" value="https://example.org/${ key }" class="regular-text pwseo-social-profiles__url" placeholder="https://" />
+						<button type="button" class="button pwseo-social-profiles__remove" aria-label="Remove">
+							<span aria-hidden="true">&times;</span>
+						</button>
+					</div>
+				`
+			)
+			.join( '' );
+
+		document.body.innerHTML = `
+			<div class="pwseo-social-profiles" data-platforms='${ JSON.stringify(
+				platforms
+			) }'>
+				<div class="pwseo-social-profiles__list">${ savedRows }</div>
+				<div class="pwseo-social-profiles__add" style="display: none">
+					<select class="pwseo-social-profiles__select">
+						<option value="">Select platform...</option>
+					</select>
+					<button type="button" class="button pwseo-social-profiles__add-btn">Add Profile</button>
+				</div>
+			</div>
+		`;
+
+		loadSettingsScript();
+
+		const container = document.querySelector( '.pwseo-social-profiles' );
+		const addWrap = container.querySelector(
+			'.pwseo-social-profiles__add'
+		);
+		const select = container.querySelector(
+			'.pwseo-social-profiles__select'
+		);
+
+		expect( addWrap.style.display ).toBe( 'none' );
+		expect( select.options ).toHaveLength( 1 );
+
+		container
+			.querySelector(
+				'[data-platform="github"] .pwseo-social-profiles__remove'
+			)
+			.click();
+
+		expect(
+			container.querySelector( '[data-platform="github"]' )
+		).toBeNull();
+		expect(
+			container.querySelectorAll( '.pwseo-social-profiles__item' )
+		).toHaveLength( 9 );
+		const restoredOption = select.querySelector( 'option[value="github"]' );
+		expect( restoredOption ).not.toBeNull();
+		expect( restoredOption.textContent ).toBe( 'GitHub' );
+		expect( addWrap.style.display ).toBe( '' );
 	} );
 
 	it( 'keeps schema default selects in sync with available schema type checkboxes', () => {
